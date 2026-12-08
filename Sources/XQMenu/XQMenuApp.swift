@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct XQMenuApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @State private var model = MenuModel()
+    @SwiftUI.State private var model = MenuModel()
 
     var body: some Scene {
         MenuBarExtra {
