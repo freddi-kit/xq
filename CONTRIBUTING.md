@@ -12,6 +12,9 @@ swift test                 # unit tests (Swift Testing)
 
 Requirements: Xcode 26 or later (Swift 6.2), on a macOS that runs Xcode 26. The built tools run on macOS 14 or later.
 
+CI (`.github/workflows/ci.yml`) runs `swift build` and `swift test` on GitHub's standard `macos-26` runner for every
+pull request and every push to `main`.
+
 **Don't test against your real queue.** Other terminals and agents on your Mac use the state in
 `~/Library/Application Support/xq/` and the settings in `~/.xq/`. Point `XQ_HOME` at a scratch folder when you try
 things by hand. It then holds both the state and the settings. A project's `.xq/` folder at or above the current
