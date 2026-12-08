@@ -5,6 +5,9 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `xq-menu` builds with Xcode 26 again (`State` was ambiguous between SwiftUI and XQCore).
+
 ## [0.1.1] - 2026-12-09
 
 ### Added
