@@ -7,6 +7,7 @@ struct RunCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "run",
         abstract: "Wait for a turn, then run a command with nice.",
+        usage: RunArguments.usage,
         discussion: """
             Also waits while xcodebuild runs outside xq. Jobs up to `slots` always run; beyond that, the policy \
             decides whether one more fits (xq policy). Jobs that write the same DerivedData (same -derivedDataPath, \
@@ -54,13 +55,21 @@ struct RunCommand: AsyncParsableCommand {
     var command: [String] = []
 
     func validate() throws {
-        if argv.isEmpty { throw ValidationError("no command to run (xq run -- command ...)") }
+        switch RunArguments.parse(command) {
+        case .command: break
+        case .help: throw CleanExit.helpRequest(Self.self)
+        case .unknownOption(let o): throw ValidationError("unknown option \(o) before the command (\(RunArguments.usage))")
+        case .missing: throw ValidationError("no command to run (\(RunArguments.usage))")
+        }
         if let cores, cores <= 0 { throw ValidationError("--cores must be a positive number") }
         if mem != nil, userGB == nil { throw ValidationError("--mem must be a number of GB: \(mem ?? "")") }
     }
 
     /// the command, without a leading "--"
-    var argv: [String] { command.first == "--" ? Array(command.dropFirst()) : command }
+    var argv: [String] {
+        if case .command(let c) = RunArguments.parse(command) { return c }
+        return []
+    }
 
     var userGB: Double? {
         guard let mem, let d = Double(mem.replacingOccurrences(of: "GB", with: "", options: .caseInsensitive)), d > 0 else { return nil }
