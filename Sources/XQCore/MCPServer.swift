@@ -36,7 +36,9 @@ public enum XQMCP {
     /// Serve over stdin and stdout until the client closes stdin. Nothing else may write to stdout meanwhile
     public static func serveStdio(version: String) async throws {
         let server = await server(version: version)
-        Log.mcp.notice("serving over stdio (pid \(getpid(), privacy: .public), version \(version, privacy: .public))")
+        // Remember the executable as it is now, to notice when xq is reinstalled while this server runs
+        let installed = InstalledCheck.running
+        Log.mcp.notice("serving \(installed.path, privacy: .public) over stdio (pid \(getpid(), privacy: .public), version \(version, privacy: .public))")
         try await server.start(transport: StdioTransport()) { client, _ in
             Log.mcp.notice("client connected: \(client.name, privacy: .public) \(client.version, privacy: .public)")
         }
@@ -142,13 +144,18 @@ public enum XQMCP {
         let args = Arguments(arguments ?? [:])
         let start = Date()
         let result: CallTool.Result
+        // A server that started before xq was reinstalled says so in every answer
+        let stale = await InstalledCheck.running.note()
+        let notes: [Tool.Content] = stale.map { [.text(text: $0, annotations: nil, _meta: nil)] } ?? []
         do {
             let answer = try await run(name, args)
-            result = try .init(content: [.text(text: answer.text, annotations: nil, _meta: nil)], structuredContent: value(answer.json))
+            result = try .init(content: notes + [.text(text: answer.text, annotations: nil, _meta: nil)],
+                               structuredContent: value(answer.json))
         } catch {
             let why = (error as? ToolError)?.message ?? "\(error)"
-            result = .init(content: [.text(text: why, annotations: nil, _meta: nil)], isError: true)
+            result = .init(content: notes + [.text(text: why, annotations: nil, _meta: nil)], isError: true)
         }
+        if let stale { Log.mcp.notice("\(stale, privacy: .public)") }
         let ms = Int(Date().timeIntervalSince(start) * 1000)
         let failed = result.isError == true
         Log.mcp.info("""
@@ -174,7 +181,7 @@ public enum XQMCP {
         switch name {
         case "status":
             let snap = await Snapshot.take(sims: a.bool("simulators") ?? true)
-            return status(snap, history: max(0, a.int("history") ?? 5))
+            return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy())
         case "explain":
             let id = try a.optionalJob()
             async let measuring = Resources.measured()
@@ -277,7 +284,8 @@ public enum XQMCP {
 
     // MARK: Answers (pure, for the tests)
 
-    static func status(_ snap: Snapshot, history: Int, now: Date = Date()) -> Answer {
+    /// installed: the version of xq installed since this server started (nil while it is the same)
+    static func status(_ snap: Snapshot, history: Int, installed: String? = nil, now: Date = Date()) -> Answer {
         let st = snap.state
         let r = snap.resources
         let waiting = st.waiting
@@ -289,6 +297,9 @@ public enum XQMCP {
                 "memoryPressure": Resources.pressureWord(r.memoryPressure), "thermal": Resources.thermalWord(r.thermal),
                 "buildCores": snap.buildCores, "ownCores": snap.ownCores, "text": r.text,
             ] as [String: Any],
+            "version": XQVersion.current,
+            "installedVersion": installed ?? XQVersion.current,
+            "restartNeeded": installed != nil,
             "policy": Policy.name(snap.config),
             "config": Store.activeConfig.name,
             "slots": max(1, snap.config.slots),
@@ -308,7 +319,9 @@ public enum XQMCP {
             "recent": st.history.suffix(history).reversed().map(doneJSON),
         ]
         if !snap.sims.isEmpty { json["simulators"] = snap.notableSims.map { simJSON($0, in: snap) } }
-        return Answer(text: Format.report(snap, history: history), json: json)
+        let version = "xq \(XQVersion.current) (MCP server)"
+            + (installed.map { ", but xq was reinstalled since it started (now \($0)): restart the MCP server" } ?? "")
+        return Answer(text: version + "\n" + Format.report(snap, history: history), json: json)
     }
 
     /// Why a job waits (nil: the head of the queue, or an ordinary job to come when nothing waits)

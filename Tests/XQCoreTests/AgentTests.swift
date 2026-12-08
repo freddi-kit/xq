@@ -501,7 +501,7 @@ import Testing
                                     "clientInfo": ["name": "xq-tests", "version": "1"]]])
         let initialized = try await answer(1, in: lines)
         let info = (initialized["result"] as? [String: Any])?["serverInfo"] as? [String: Any]
-        #expect(info?["name"] as? String == "xq" && info?["version"] as? String == "0.1.1")
+        #expect(info?["name"] as? String == "xq" && info?["version"] as? String == XQVersion.current)
         try send(input, ["jsonrpc": "2.0", "method": "notifications/initialized"])
 
         try send(input, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
@@ -515,7 +515,7 @@ import Testing
         let structured = try #require(status["structuredContent"] as? [String: Any])
         #expect(structured["policy"] as? String == "cores")
         #expect((structured["waiting"] as? [Any])?.isEmpty == true && (structured["running"] as? [Any])?.isEmpty == true)
-        #expect(((status["content"] as? [[String: Any]])?.first?["text"] as? String)?.hasPrefix("Machine:") == true)
+        #expect(((status["content"] as? [[String: Any]])?.first?["text"] as? String)?.hasPrefix("xq \(XQVersion.current) (MCP server)\nMachine:") == true)
 
         // Closing stdin ends the server
         try input.fileHandleForWriting.close()

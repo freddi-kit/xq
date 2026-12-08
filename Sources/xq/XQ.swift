@@ -17,7 +17,7 @@ struct XQ: AsyncParsableCommand {
             The admission rule ("policy") and the config file can be switched with `xq policy use` and \
             `xq config use`, from the menu bar, or per process with XQ_POLICY and XQ_CONFIG.
             """,
-        version: "0.1.1",
+        version: XQVersion.current,
         subcommands: [
             RunCommand.self, StatusCommand.self, WaitCommand.self, CancelCommand.self, FrontCommand.self,
             AdmitCommand.self, HoldCommand.self, ReleaseCommand.self,
