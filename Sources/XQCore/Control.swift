@@ -10,7 +10,15 @@ public enum Control {
     @discardableResult
     public static func admit(_ id: Int, reason: String?, by: String) throws -> Job {
         let reason = reason.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
-        let job = try decide(id, Job.Decision(kind: .admit, reason: reason, by: by))
+        let job = try decide(id, Job.Decision(kind: .admit, reason: reason, by: by)) { s, job in
+            // An admit would not start it anyway: refuse, so that nobody thinks it is about to start
+            if let l = lentSim(of: job, in: s) {
+                throw XQError.sim("""
+                    #\(job.id) \(job.label) uses \(l.name), which is lent to \(l.label). \
+                    Admit it once the simulator is free (see xq sim list).
+                    """)
+            }
+        }
         Log.queue.notice("""
             admitted #\(id, privacy: .public) \(job.label, privacy: .public) (\(by, privacy: .public))\
             \(reason.map { ": " + $0 } ?? "", privacy: .public)
@@ -69,13 +77,29 @@ public enum Control {
         return job
     }
 
-    private static func decide(_ id: Int, _ decision: Job.Decision?) throws -> Job {
+    /// check runs under the state lock before the decision is written, and may refuse it by throwing
+    private static func decide(_ id: Int, _ decision: Job.Decision?,
+                               check: (State, Job) throws -> Void = { _, _ in }) throws -> Job {
         let job: Job? = try Store.update { s in
+            guard let before = s.jobs.first(where: { $0.id == id }), before.phase == .waiting else { return nil }
+            try check(s, before)
             guard s.decide(id, decision) else { return nil }
             return s.jobs.first { $0.id == id }
         }
         guard let job else { throw notWaiting(id) }
         return job
+    }
+
+    /// A simulator the job borrows that is lent to someone else right now (an admit is refused while one is).
+    /// Leases that have run out, whose owner process is gone or whose job is gone do not count
+    public static func lentSim(of job: Job, in s: State, now: Date = Date()) -> Lease? {
+        s.leases.first { l in
+            guard job.sims.contains(l.udid), l.jobId != job.id else { return false }
+            if let until = l.until, until <= now { return false }
+            if let pid = l.ownerPid, Darwin.kill(pid, 0) != 0, errno == ESRCH { return false }
+            if let j = l.jobId, !s.jobs.contains(where: { $0.id == j }) { return false }
+            return true
+        }
     }
 
     static func notWaiting(_ id: Int) -> XQError {

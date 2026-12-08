@@ -163,8 +163,10 @@ What an admit does not change:
 
 - **Queue order.** An admitted job still waits for the jobs ahead of it. Use `xq front` (or the tool `front`) as well
   to let it go first.
-- **The rules that are always enforced.** It never overlaps a job that writes the same DerivedData, never takes a
-  simulator that is lent to someone else, and a `--solo` job still runs alone.
+- **The rules that are always enforced.** It never overlaps a job that writes the same DerivedData, and a `--solo`
+  job still runs alone.
+- **Simulators.** While one of the job's simulators is lent to someone else, the admit is refused (the menu shows no
+  Admit button). Admit the job once the simulator is free.
 
 A held job keeps its place in the queue, so the jobs behind it wait too. To let another job go first, move that one
 to the front. An admit replaces a hold, and a hold replaces an admit.

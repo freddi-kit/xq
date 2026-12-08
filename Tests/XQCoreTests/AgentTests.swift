@@ -266,6 +266,32 @@ import Testing
         #expect(cancel?.description?.contains("with care") == true)
     }
 
+    /// An admit is refused while a simulator of the job is lent to someone else, and accepted once it is free
+    @Test func admitWaitsForALentSimulator() async throws {
+        let home = try scratch()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Store.$home.withValue(home) {
+            try seed()
+            try Store.update { s in
+                s.jobs[1].sims = ["S1"]
+                s.leases.append(Lease(udid: "S1", name: "iPhone 17e", label: "by hand", until: Date(timeIntervalSinceNow: 600)))
+            }
+            let refused = await XQMCP.call("admit", ["job": 2])
+            #expect(refused.isError == true && text(refused).contains("lent to by hand"), "\(text(refused))")
+            #expect(Store.readState().jobs[1].decision == nil)
+            #expect(throws: XQError.self) { try Control.admit(2, reason: nil, by: "test") }
+
+            // A lease that has run out does not count
+            try Store.update { s in s.leases[0].until = Date(timeIntervalSinceNow: -1) }
+            #expect(Control.lentSim(of: Store.readState().jobs[1], in: Store.readState()) == nil)
+            // Nor does the job's own lease
+            try Store.update { s in s.leases = [Lease(udid: "S1", name: "iPhone 17e", label: "b", jobId: 2)] }
+            let admitted = await XQMCP.call("admit", ["job": 2])
+            #expect(admitted.isError != true, "\(text(admitted))")
+            #expect(Store.readState().jobs[1].admitted)
+        }
+    }
+
     @Test func admitHoldReleaseAndFront() async throws {
         let home = try scratch()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -475,7 +501,7 @@ import Testing
                                     "clientInfo": ["name": "xq-tests", "version": "1"]]])
         let initialized = try await answer(1, in: lines)
         let info = (initialized["result"] as? [String: Any])?["serverInfo"] as? [String: Any]
-        #expect(info?["name"] as? String == "xq" && info?["version"] as? String == "0.1.1")
+        #expect(info?["name"] as? String == "xq" && info?["version"] as? String == XQVersion.current)
         try send(input, ["jsonrpc": "2.0", "method": "notifications/initialized"])
 
         try send(input, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
@@ -489,7 +515,7 @@ import Testing
         let structured = try #require(status["structuredContent"] as? [String: Any])
         #expect(structured["policy"] as? String == "cores")
         #expect((structured["waiting"] as? [Any])?.isEmpty == true && (structured["running"] as? [Any])?.isEmpty == true)
-        #expect(((status["content"] as? [[String: Any]])?.first?["text"] as? String)?.hasPrefix("Machine:") == true)
+        #expect(((status["content"] as? [[String: Any]])?.first?["text"] as? String)?.hasPrefix("xq \(XQVersion.current) (MCP server)\nMachine:") == true)
 
         // Closing stdin ends the server
         try input.fileHandleForWriting.close()

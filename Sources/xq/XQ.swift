@@ -17,7 +17,7 @@ struct XQ: AsyncParsableCommand {
             The admission rule ("policy") and the config file can be switched with `xq policy use` and \
             `xq config use`, from the menu bar, or per process with XQ_POLICY and XQ_CONFIG.
             """,
-        version: "0.1.1",
+        version: XQVersion.current,
         subcommands: [
             RunCommand.self, StatusCommand.self, WaitCommand.self, CancelCommand.self, FrontCommand.self,
             AdmitCommand.self, HoldCommand.self, ReleaseCommand.self,
@@ -154,8 +154,8 @@ struct AdmitCommand: ParsableCommand {
         commandName: "admit",
         abstract: "Let a waiting job start without the room check (the policy, maxSlots, ramp-up and the machine).",
         discussion: """
-            It still waits for its turn in the queue, for a job with the same DerivedData, for its simulators and \
-            for --solo. It replaces a hold. Under the agent policy, every job beyond slots waits for this \
+            It still waits for its turn in the queue, for a job with the same DerivedData and for --solo. It is \
+            refused while one of the job's simulators is lent to someone else. It replaces a hold. Under the agent policy, every job beyond slots waits for this \
             (or for the MCP tool admit). Undo it with xq release.
             """)
 

@@ -16,7 +16,7 @@ struct MCPCommand: AsyncParsableCommand {
 
     func run() async throws {
         do {
-            try await XQMCP.serveStdio(version: XQ.configuration.version)
+            try await XQMCP.serveStdio(version: XQVersion.current)
         } catch {
             fail("the MCP server stopped: \(error)")
         }
