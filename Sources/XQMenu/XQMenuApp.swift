@@ -428,9 +428,10 @@ struct MenuContent: View {
     }
 
     /// A waiting job that an admit would let start: the head of the queue, waiting for room (not for a job with the
-    /// same DerivedData, a simulator or --solo), or held
+    /// same DerivedData, a simulator or --solo), or held. Not while one of its simulators is lent (the admit is refused)
     private func admittable(_ j: Job, snap: Snapshot) -> Bool {
         guard j.phase == .waiting, !j.admitted, snap.state.waiting.first?.id == j.id else { return false }
+        guard Control.lentSim(of: j, in: snap.state) == nil else { return false }
         return j.held || snap.headBlocker?.waitsForRoom(j) == true
     }
 
