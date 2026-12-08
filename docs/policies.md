@@ -1,0 +1,187 @@
+# Policies
+
+A policy answers one question: **may one more job start now?** It is asked only when `slots` jobs are already
+running. Up to `slots`, jobs always start.
+
+Some rules always hold, whatever the policy says:
+
+- jobs start in queue order;
+- jobs that write the same DerivedData never overlap (two `test-without-building` jobs may);
+- a simulator is lent to one job at a time;
+- a `--solo` job runs alone;
+- a held job waits until it is admitted or released (see [Admit and hold](#admit-and-hold)).
+
+An admitted job skips the policy. See [Admit and hold](#admit-and-hold).
+
+## Choosing a policy
+
+```sh
+xq policy list                       # all policies, where each comes from; * marks the one in use
+xq policy use recommended            # for you: written to your config file in use
+xq policy use recommended --project  # for this project: written to its .xq/config.json
+XQ_POLICY=eager xq run -- xcodebuild -scheme MyApp test   # for this one job only
+xq policy check eager                # run a policy against the current state and print its answer
+```
+
+The menu bar app has a **Policy** menu that does the same as `xq policy use` (without `--project`).
+
+A policy is either built in (written in Swift) or a JavaScript script.
+
+The policy in use comes from, in order: `XQ_POLICY`, then `"policy"` in the project's `.xq/config.json`, then
+`"policy"` in your config file, then `cores`. If the project sets a policy, `xq policy use` without `--project`
+tells you that the project's choice wins there. `xq history` records which policy let each job in, so you can
+compare policies on real work.
+
+## Bundled policies
+
+| Name | Kind | Behavior |
+|---|---|---|
+| `cores` | built-in, default | One more job when the CPU cores used by builds and simulators leave room for another job, memory has room and the Mac is not hot. Tuned with `squeeze`, `coreLimit`, `cpuScope` and `discountOwnJobs` (see [configuration](configuration.md)). |
+| `sims` | built-in | How many jobs fit is decided by memory. Each job is roughly "a build plus one simulator". Also checks memory pressure, heat and a start-up pause. CPU is not checked. |
+| `agent` | built-in | Beyond `slots`, a job starts only when an agent (the MCP tool `admit`) or a person (`xq admit`) admits it. With `agentTimeoutSeconds`, the `cores` rule decides after that many seconds. See [The `agent` policy](#the-agent-policy). |
+| `recommended` | script | Like `sims`, and also checks the cores used by builds and simulators. Options: `maxJobs`, `coreLimit` (default 1.5 × cores), `rampSeconds` (20), `maxThermal` (1). |
+| `eager` | script | As many jobs as memory allows. No start-up pause and no CPU check. |
+| `one-at-a-time` | script | Never more than `slots`. |
+| `sims-and-cpu` | script | Job count from memory plus a light CPU check. An example of `policyOptions`. |
+| `daytime` | script | Holds back during working hours. At night the built-in rule decides. An example of returning `undefined`. |
+
+The scripts live in [`policies/`](../policies). `./install.sh` installs them to `$PREFIX/share/xq/policies`
+(`~/.local/share/xq/policies` by default) and replaces that folder as a whole on every install, so don't edit them
+there. To change one, copy it into a project's `.xq/policies/` or your `~/.xq/policies/` and edit the copy. A
+script with the same name there hides the bundled one. When you run xq from a checkout, the package's `policies/`
+folder is used directly.
+
+## Finding a policy
+
+A name such as `team` is looked up as `team.js` in these folders. The first match wins:
+
+1. `policies/` in the project's `.xq/` folder (the nearest `.xq/` at or above the current folder)
+2. `~/.xq/policies/`
+3. the bundled policies
+
+`xq policy list` shows where each one comes from: `project`, `user`, `bundled` or `built-in`.
+
+You can also give a path instead of a name. An absolute path (or one starting with `~`) is used as is. A relative
+path is looked up in the project's `.xq/` folder first, then in `~/.xq/`. In a project's `.xq/config.json`, use a
+name (or a path relative to `.xq/`, such as `policies/team.js`), not an absolute path, so that it works in every
+clone.
+
+## Writing a policy
+
+Put a `<name>.js` file with a `decide(ctx)` function into the project's `.xq/policies/` (run `xq config init`
+first if the project has no `.xq/` folder). Commit it, and everyone on the project gets the same rule. For a policy
+that only you use, in every project, put it into `~/.xq/policies/` instead.
+
+```js
+// careful — waits for memory pressure and keeps builds under the core count.
+function decide(ctx) {
+  const limit = ctx.config.policyOptions?.coreLimit ?? ctx.machine.cores
+  if (ctx.machine.memoryPressure >= 2) return { allow: false, reason: "memory pressure is high" }
+  if (ctx.usage.buildCores >= limit) return { allow: false, reason: `builds use ${ctx.usage.buildCores.toFixed(1)} cores` }
+  return { allow: true, reason: `job ${ctx.occupied + 1}` }
+}
+```
+
+It shows up in `xq policy list` right away. The first comment line, `// name — summary`, is the description shown
+there. Choose it with `xq policy use careful --project`, or `xq policy use careful` for yourself. The menu bar app
+lists the scripts in `~/.xq/policies/` and the bundled ones, but not the scripts of a project.
+
+- **Return** `{ allow, reason }`, a plain `true` or `false`, or `undefined` to let the built-in rule (`cores`)
+  decide. `reason` appears in `xq status`, in the menu, and in the message of the waiting `xq run`.
+- **Errors** (a syntax error, an exception, a missing file) fall back to the built-in rule, and the error is shown
+  in `xq status`.
+- **Admit and hold win.** A script is not asked about a job that is admitted or held (see
+  [Admit and hold](#admit-and-hold)).
+- **Keep it quick.** `decide` runs inside every waiting `xq run`, every few seconds. It runs in JavaScriptCore, which
+  ships with macOS, with no file or network access.
+- **Options**: put your own keys under `"policyOptions"` in the config file and read them from `ctx.config.policyOptions`.
+  A project's `.xq/config.json` can set some of them and keep the rest of yours. Any other key you add to the config
+  file is passed through as well.
+- **Try it** with `xq policy check <name>`, which prints the `ctx` it was given and its answer. Each decision and
+  each failure is also written to the log (`xq log --category policy`, see
+  [Debugging](how-it-works.md#debugging)).
+
+## The `ctx` object
+
+| Key | Contents |
+|---|---|
+| `machine.cores` | Number of CPU cores |
+| `machine.load1` | One-minute load average. It is inflated by idle simulator processes, so prefer `busyCores` or `usage` |
+| `machine.busyCores` | Cores in use by the whole Mac, measured over 0.5 s |
+| `machine.availableGB`, `machine.totalGB` | Memory that can be used right away, and total memory |
+| `machine.thermal` | 0 nominal, 1 fair, 2 serious, 3 critical |
+| `machine.memoryPressure` | 1 normal, 2 warning, 4 critical |
+| `usage.buildCores` | Cores used by builds and simulators: xq jobs, watched programs outside xq, processes inside booted simulators, and the simulator itself. Other apps are not counted |
+| `usage.ownCores` | Cores used by jobs running inside xq |
+| `job` | The job asking to start: `id`, `label`, `project`, `sims`, `cores`, `gb`. `null` in `xq status` when nothing is waiting |
+| `estimate` | Expected size of one job: `cores`, `gb`, `source`, learned from past runs of the same label or project |
+| `reserveGB` | Memory to leave free for everything else |
+| `running` | Running jobs: `id`, `label`, `project`, `sims`, `seconds` |
+| `foreign` | Watched programs running outside xq: `pid`, `name`, `seconds` |
+| `occupied` | `running` plus `foreign` roots: what counts against `slots` |
+| `slots` | Jobs that always run |
+| `youngestSeconds` | Seconds since the most recent job started, or `null` |
+| `builtin` | What the built-in rule would say, without any admit or hold: `allow`, `reason`, `maxSlots`, `maxSlotsWhy` |
+| `config` | The config in use as JSON, including your own keys: your config file with the project's `.xq/config.json` laid over it |
+
+## The `agent` policy
+
+With `agent`, a coding agent or a person decides which job starts next. Up to `slots`, jobs start as usual. Beyond
+that, a job waits until it is admitted, with the MCP tool `admit` (see [`xq mcp`](how-it-works.md#the-mcp-server-xq-mcp))
+or with `xq admit <job>`. Meanwhile `xq status`, the menu bar and the waiting `xq run` say:
+
+```
+waiting for an agent to admit it (xq admit 7, or the MCP tool admit)
+```
+
+```sh
+xq policy use agent
+claude mcp add xq -- xq mcp      # the agent can now admit jobs
+```
+
+If nobody answers, the job waits forever. To wait only for a while, set `agentTimeoutSeconds` in the config. After
+that many seconds without an admit or a hold, the built-in `cores` rule decides for that job. The time counts from
+when the job first waited for an agent, and starts again after `xq release`.
+
+```json
+{ "policy": "agent", "agentTimeoutSeconds": 120 }
+```
+
+## Admit and hold
+
+An admit or a hold is a decision about one waiting job. It works under every policy, not only `agent`, and is kept
+in the queue's state until the job starts or leaves the queue.
+
+| | What it does | Command | MCP tool |
+|---|---|---|---|
+| Admit | The job skips the room check: the policy, `maxSlots`, the start-up pause and the CPU and memory checks | `xq admit N [--reason R]` | `admit` |
+| Hold | The job keeps waiting, with your reason, until it is admitted or released | `xq hold N --reason R` | `hold` |
+| Release | Clears either one, so the policy decides again | `xq release N` | `release` |
+
+What an admit does not change:
+
+- **Queue order.** An admitted job still waits for the jobs ahead of it. Use `xq front` (or the tool `front`) as well
+  to let it go first.
+- **The rules that are always enforced.** It never overlaps a job that writes the same DerivedData, never takes a
+  simulator that is lent to someone else, and a `--solo` job still runs alone.
+
+A held job keeps its place in the queue, so the jobs behind it wait too. To let another job go first, move that one
+to the front. An admit replaces a hold, and a hold replaces an admit.
+
+`xq status` and the menu bar show each decision (for example `held (MCP): waits for the release build`), and the
+waiting `xq run` prints the reason. The menu bar shows an **Admit** button on the first waiting job when it waits
+for room or is held. `xq history` records `(admitted)` after the policy of a job that was admitted.
+
+## Comparing policies
+
+Run the same workload under different policies and compare wall time, failures and per-job times:
+
+```sh
+XQ_POLICY=one-at-a-time ./scripts/uitest.sh
+XQ_POLICY=recommended   ./scripts/uitest.sh
+XQ_POLICY=eager         ./scripts/uitest.sh
+xq history 20           # duration, CPU, memory and policy of each job
+```
+
+The test script must start its `xq run` jobs in parallel (in the background), so that xq, not the script, decides
+how many run at once.

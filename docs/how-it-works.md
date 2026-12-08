@@ -1,0 +1,194 @@
+# How it works
+
+## No daemon
+
+xq has no background service. Each `xq run` waits for its own turn. All of them share one state file,
+`state.json` in `~/Library/Application Support/xq/`, and change it only while holding `state.lock` (`flock`). The
+menu bar app reads the same file. Nothing needs to be running for the queue to work, and nothing is left half-done
+if a process dies.
+
+Settings are separate from the state. Each xq process reads your config from `~/.xq/` and lays the nearest
+project's `.xq/config.json` over it, so jobs from different projects can use different policies in the same queue.
+See [Configuration](configuration.md#where-things-live).
+
+## Life of a job
+
+1. **Enqueue.** `xq run` adds a job with its label, folder, command, borrowed simulators and Xcode.
+2. **Wait.** Until its turn comes, the job polls the state:
+   - The head of the queue reads the process table and asks the policy every 2 s.
+   - Every job behind it only reads the state file every 3 s, so many waiting jobs cost almost nothing.
+   - A policy script is asked *before* the lock is taken, so a slow one never blocks other xq processes.
+3. **Start.** Under the lock, xq checks everything again:
+   - queue order;
+   - a hold (`xq hold`, or the MCP tool `hold`);
+   - DerivedData conflicts;
+   - `--solo`;
+   - the policy, beyond `slots` (skipped for an admitted job);
+   - simulator leases.
+
+   If all of them pass, the job starts. Borrowed simulators are booted if needed. The command runs with `nice`
+   (10 by default) and with `DEVELOPER_DIR` set to the chosen Xcode.
+4. **Run.** Every 5 s xq measures the job's CPU and memory: the command, its descendants, and the apps inside its
+   simulators. Memory is each process's physical footprint, as in Activity Monitor, so shared simulator pages are
+   not counted many times.
+5. **Finish.** xq records the exit status, duration, average cores, peak memory and the policy in the history, and
+   returns the simulators. `xq run` exits with the command's own exit code.
+
+Signals (`Ctrl-C`, `SIGTERM`, `SIGHUP`) sent to `xq run` are forwarded to the command and all its descendants. A job
+that is still waiting is withdrawn instead.
+
+## Cleaning up after crashes
+
+If an `xq run` is killed with `SIGKILL`, or the Mac sleeps in the middle of a job, its entry stays in the state
+file. Every xq process cleans up before it decides anything. A job or lease is removed only when **all** of these
+hold:
+
+- its process is missing from a process table taken *after* the entry was written;
+- the table is not empty (a failed `ps` never removes anything);
+- `kill(pid, 0)` confirms that the process is really gone.
+
+Each removal is logged in the `tidy` category, with the reason. So is each time the last check kept an entry whose
+process was alive but missing from `ps` (see [Debugging](#debugging)).
+
+## What counts as busy
+
+- **Jobs in xq**: everything started by `xq run`.
+- **Programs outside xq**: processes named in `watch` (default `xcodebuild`) that were not started by xq. A script
+  and the `xcodebuild` inside it count as one. A script that is itself waiting in xq doesn't count, so two scripts
+  never wait for each other.
+- **Same DerivedData**: two jobs with the same `-derivedDataPath` (or, without one, started in the same folder)
+  never overlap. The exception is two `xcodebuild test-without-building` runs, which only read the build products.
+  xq also waits for an `xcodebuild` outside xq that uses the same `-derivedDataPath`.
+
+## Simulators
+
+- **Leases.** `xq run --sim` holds simulators for the length of the job. `xq sim take` holds one for `--minutes`,
+  or until the process given with `--owner` exits. A simulator is lent to one holder at a time; others wait with
+  `--wait` or get an error. A job that holds a simulator can `xq sim take` it again from inside and gets its UDID
+  straight away.
+- **Booting.** Borrowing a shut-down simulator boots it and waits until it is ready (`--no-boot` skips this).
+- **Idle shutdown.** The menu bar app shuts down a booted simulator after `idleShutdownMinutes` (default 3) when all
+  of these hold:
+  - nobody holds it, and no job (waiting or running) asked for it;
+  - no process has its UDID on the command line (for example `xcodebuild -destination id=<UDID>` or
+    `xcrun simctl io <UDID> recordVideo`);
+  - no app you installed is running inside it, so people who use simulators without xq are not interrupted;
+  - it is not listed in `keepBooted`.
+
+  `xq status` and the menu show the time left before each one is shut down.
+
+## The menu bar app
+
+`xq-menu` shows the same information as `xq status`. While the menu is open it refreshes every 2 s and lists
+simulators every 15 s. While it is closed, only the icon needs data. It then refreshes every 10 s (30 s when idle),
+skips the CPU measurement and the policy script, and lists simulators only once a minute for idle shutdown. Running
+times count up on their own, without redrawing the menu.
+
+Each job has a **Stop** button (running jobs) or a **Cancel** button (waiting jobs). It asks first: **Stop now** (or
+**Cancel now**) sends `SIGTERM` to the job's `xq run`, like `xq cancel`, and **Keep** leaves the job alone. Waiting
+jobs that are not at the head of the queue also have **To front**. The first waiting job shows why it waits. When
+it waits for room (the policy, the machine, or an agent) or is held, it also has **Admit**, which does the same as
+`xq admit`. A job that is admitted or held shows that on its card, with the reason. Long labels, commands and reasons
+wrap onto more lines instead of being cut off.
+
+The menu bar app is not inside any project, so it shows and changes your own settings in `~/.xq/`. Its **Policy**
+menu lists the built-in policies, your scripts and the bundled ones.
+
+Render the menu to an image without opening it (useful for checking the layout):
+
+```sh
+xq-menu --render menu.png          # light
+xq-menu --render menu-dark.png --dark
+```
+
+## The MCP server (`xq mcp`)
+
+`xq mcp` lets a coding agent use xq through [MCP](https://modelcontextprotocol.io). The agent starts it as a child
+process and talks to it over stdin and stdout. For Claude Code:
+
+```sh
+claude mcp add xq -- xq mcp
+```
+
+Like every other xq command, it has no daemon behind it. Each tool reads and changes the same `state.json` under the
+same lock, and returns quickly: slow work, such as reading the process table or booting a simulator, happens
+outside the lock. stdout carries only MCP messages. What the server does is logged in the `mcp` category.
+
+| Tool | Input | What it does |
+|---|---|---|
+| `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON |
+| `explain` | `job` (default: the first waiting job) | Why the job waits now, what it would wait for at the head of the queue, the policy's and the built-in rule's answers, and the `ctx` |
+| `history` | `count` (default 20) | Finished jobs |
+| `admit` | `job`, `reason` | Let the job skip the room check (see [Admit and hold](policies.md#admit-and-hold)) |
+| `hold` | `job`, `reason` (required) | Keep the job waiting with this reason |
+| `release` | `job` | Clear an admit or a hold |
+| `front` | `job` | Move a waiting job to the front |
+| `cancel` | `job` | Stop a running job or withdraw a waiting one (`SIGTERM` to its `xq run`, like `xq cancel`) |
+| `sim_list` | | Simulators and who has them |
+| `sim_take` | `simulator`, `minutes`, `label` | Borrow a simulator and get its UDID. It is booted if needed. The lease belongs to no process and ends after `minutes` (default `leaseMinutes`) |
+| `sim_give` | `simulator` | Return it (not one a running job borrowed) |
+| `policy_list`, `policy_use` | `name` | List policies, and choose one in your config file in use, like `xq policy use` |
+| `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |
+
+Decisions made through MCP are shown as `(MCP)`, for example `admitted (MCP): small job`.
+
+### Safety
+
+The agent acts with your user account and for everyone on the Mac:
+
+- `cancel` stops any job in the queue, including those of other terminals, people and agents. Their work is lost.
+- `policy_use` and `config_use` change the settings for every xq process that uses your config, and the menu bar.
+- `hold` can keep the whole queue waiting, because a held job keeps its place.
+
+The tool descriptions tell the agent this, and your MCP client may ask you before each call. Only connect agents you
+trust, and keep an eye on `xq log --category mcp`, which records every tool call and its arguments.
+
+## Debugging
+
+xq writes what it does to Apple's unified logging, with the subsystem `io.github.freddi-kit.xq`. There is no log file.
+
+| Category | What is logged |
+|---|---|
+| `queue` | Jobs enqueued, waiting (and why), admitted, held, released, moved to the front, started (and which policy let them in), finished, withdrawn and cancelled; signals |
+| `tidy` | Clean-up of dead jobs and stale leases, and entries kept because the process was still alive |
+| `sims` | Simulators lent and returned, booted and shut down, and idle shutdown |
+| `policy` | Each answer of a policy script, how long it took, and failures |
+| `usage` | The CPU and memory of each running job, every 5 s |
+| `menu` | How long each refresh of the menu bar app took |
+| `cli` | Every `[xq]` message the command line shows you (failures as errors), and at debug level each line of a command's result |
+| `mcp` | The MCP server (`xq mcp`): when a client connects and leaves, and every tool call with its arguments and how long it took |
+
+Entries include job labels, folders and command lines in plain text.
+
+To read the log:
+
+```sh
+xq log                         # the last hour
+xq log --last 10m              # the last 10 minutes (s, m, h, d, or "boot")
+xq log -f                      # new entries as they come (Ctrl-C to stop)
+xq log -f --category tidy      # only one category
+```
+
+`xq log` runs `/usr/bin/log` for you. You can also run it yourself, or use Console.app (search for
+`subsystem:io.github.freddi-kit.xq`, and turn on **Include Info Messages** and **Include Debug Messages** in the
+**Action** menu):
+
+```sh
+log stream --predicate 'subsystem == "io.github.freddi-kit.xq"' --level debug
+log show --predicate 'subsystem == "io.github.freddi-kit.xq"' --last 1h --info --debug
+```
+
+Notices and errors are kept on disk. Info and debug entries (waiting, CPU samples, policy answers, menu refreshes)
+are kept in memory only, so they are gone after a while, and debug entries may only be recorded while a
+`log stream` (or `xq log -f`) is running. To keep them on disk too:
+
+```sh
+sudo log config --subsystem io.github.freddi-kit.xq --mode "level:debug,persist:debug"
+sudo log config --subsystem io.github.freddi-kit.xq --reset    # back to the default
+```
+
+Other useful commands:
+
+- `xq status` shows why the next job is waiting, and whether the policy failed.
+- `xq policy check [name]` prints the `ctx` a policy gets and its answer.
+- `xq config` shows your config file, the project's, and the result in use in the current folder.

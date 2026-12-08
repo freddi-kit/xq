@@ -1,0 +1,167 @@
+# Configuration
+
+## Where things live
+
+xq keeps three kinds of files apart:
+
+| What | Where | Shared with |
+|---|---|---|
+| Project settings | the nearest `.xq/` folder at or above the current folder | everyone who works on the project (commit it) |
+| Your own settings | `~/.xq/` | every project on your Mac |
+| State | `~/Library/Application Support/xq/` | every xq process on your Mac |
+
+The policies that come with xq are installed to `$PREFIX/share/xq/policies` (`~/.local/share/xq/policies` by
+default). When you run xq from a checkout (`.build/debug/xq`), the package's `policies/` folder is used instead.
+
+Set `XQ_HOME` to a folder to keep both your settings and the state there, for example to experiment without
+touching the real queue. Project `.xq/` folders still apply.
+
+### Project settings: `.xq/`
+
+This is the recommended way to share settings and custom policies, the same way other tools use a dot-folder in
+the repository. Make the folder with `xq config init`. It goes at the top of the git repository, or in the current
+folder outside git.
+
+| File | What it is |
+|---|---|
+| `.xq/config.json` | Only the keys this project changes. They are laid over your own config file. `policyOptions` is merged key by key, so a project can change one option and keep the rest |
+| `.xq/policies/*.js` | Policy scripts for this project. They come before yours and the bundled ones |
+
+For example, a repository `MyApp/` that uses its own policy has two small files. `MyApp/.xq/config.json`:
+
+```json
+{ "policy": "team" }
+```
+
+`MyApp/.xq/policies/team.js`:
+
+```js
+// team — at most two jobs at once, and none while memory is tight
+function decide(ctx) {
+  if (ctx.machine.memoryPressure >= 2) return { allow: false, reason: "memory pressure is high" }
+  return { allow: ctx.occupied < 2, reason: `job ${ctx.occupied + 1} of 2` }
+}
+```
+
+Every `xq run` started anywhere inside `MyApp/` uses the `team` policy. Other projects are not affected, and
+everyone who clones the repository gets the same rule.
+
+```sh
+xq config init                    # make .xq/ with an empty config.json and a policies/ folder
+xq policy use team --project      # write "policy" to the project's .xq/config.json
+```
+
+Project settings apply to commands run inside the project: each `xq run` uses the settings seen from its own
+folder. The menu bar app is not inside any project, so it shows and changes your own settings.
+
+### Your own settings: `~/.xq/`
+
+| File | What it is |
+|---|---|
+| `config.json` | The default config file (its name is `default`). Written with defaults the first time xq runs |
+| `configs/<name>.json` | More config files. Make one with `xq config new <name>` (it starts as a copy of the one in use) |
+| `active-config` | The name of the config file in use, written by `xq config use` and the menu |
+| `policies/*.js` | Your own policy scripts (see [policies](policies.md)) |
+
+The config file in use comes from, in order: `XQ_CONFIG` (a name or a path), then `active-config`, then `default`.
+The project's `.xq/config.json` is then laid over it.
+
+```sh
+xq config              # your config file, the project's (if any), and the result in use here
+xq config list         # all your config files
+xq config new night    # copy the one in use to configs/night.json
+xq config use night    # switch for everyone
+XQ_CONFIG=night xq run -- xcodebuild -scheme MyApp test   # one process only
+xq config path         # the path of your config file in use
+```
+
+Unknown keys are kept. Put your own keys under `"policyOptions"` for policy scripts to read.
+
+### State: `~/Library/Application Support/xq/`
+
+| File | What it is |
+|---|---|
+| `state.json`, `state.lock` | The queue, leases and history. Edited only under the lock. Don't edit it by hand while xq runs |
+| `idle.json` | When each simulator became unused (for idle shutdown) |
+
+xq writes its log to Apple's unified logging, not to a file. See [Debugging](how-it-works.md#debugging).
+
+## Keys
+
+### Queue
+
+| Key | Meaning | Default |
+|---|---|---|
+| `slots` | Jobs that may always run at once. A watched program outside xq counts as one | `1` |
+| `maxSlots` | Upper limit on jobs at once (for the built-in policies) | automatic |
+| `policy` | Decides whether one more job fits beyond `slots`: `cores`, `sims`, `agent` (an agent or a person admits each job, see [the `agent` policy](policies.md#the-agent-policy)), the name of a policy script, or a path to a `.js` file (see [policies](policies.md#finding-a-policy)). `XQ_POLICY` overrides it | `cores` |
+| `policyOptions` | Free-form options for policy scripts (`ctx.config.policyOptions`) | none |
+| `agentTimeoutSeconds` | With the `agent` policy: after this many seconds without an admit or a hold, the built-in `cores` rule decides for the job. `0` waits for an agent forever | `0` |
+| `nice` | `nice` value for commands (0 for none; `xq run --no-nice` per job) | `10` |
+| `watch` | Process names that count as busy when they run outside xq. Script names work too (e.g. `uitest.sh`), which also keeps jobs out of the gaps between a script's steps | `["xcodebuild"]` |
+
+### Size of a job
+
+Used by the built-in policies, and given to scripts as `ctx.estimate`. If not set, xq learns them. Every running job
+is measured every 5 s: the command and its descendants, plus the processes inside its borrowed simulators. The
+estimate averages the last 10 runs with the same label, then the same project, then any job. Until there are 3
+runs, the measurements are blended with a guess from the machine size (half the cores, an eighth of the memory).
+`xq run --cores N --mem GB` overrides both.
+
+| Key | Meaning | Default |
+|---|---|---|
+| `jobCores` | CPU cores one job uses | learned |
+| `jobGB` | Memory one job uses, including its simulator (GB) | learned |
+| `reserveGB` | Memory to leave free for everything else (GB) | 10% of memory, at least 4 GB |
+
+### Built-in policies
+
+| Key | Meaning | Default |
+|---|---|---|
+| `maxThermal` | Add a job only while the thermal state is at most this (0 nominal, 1 fair, 2 serious) | `1` |
+| `rampSeconds` | Add a job only this many seconds after the last one started, so its start-up load is visible first | `90` |
+| `cpuScope` | How free CPU is measured. `builds`: only cores used by builds and simulators (other apps are ignored). `machine`: the whole Mac, measured over 0.5 s | `builds` |
+| `coreLimit` | Cores that may be busy. Above the core count, it packs more in | core count |
+| `squeeze` | Add a job if any CPU is free at all, even less than one job's estimate (memory and heat are still checked) | `false` |
+| `discountOwnJobs` | With `cpuScope: machine`, subtract the cores used by xq's own jobs | `false` |
+
+The one-minute load average is not used for decisions. Idle processes inside booted simulators inflate it. It can
+read 200 on a Mac whose CPU is half idle.
+
+### Simulators
+
+| Key | Meaning | Default |
+|---|---|---|
+| `leaseMinutes` | Length of an `xq sim take` lease (minutes) | `60` |
+| `idleShutdownMinutes` | Shut down a simulator after it has been unused this long (0 to never) | `3` |
+| `neverUse` | UDIDs that are never lent out | `[]` |
+| `keepBooted` | UDIDs that are never shut down, not even by `xq sim tidy` | `[]` |
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `XQ_HOME` | One folder for both your settings and the state, instead of `~/.xq/` and `~/Library/Application Support/xq/` |
+| `XQ_CONFIG` | Config file for this process (a name or a path) |
+| `XQ_POLICY` | Policy for this process |
+| `XQ_XCODE` | Xcode to use: an `.app` path or a version such as `26.2` |
+
+Given to the command that `xq run` runs:
+
+| Variable | Value |
+|---|---|
+| `DEVELOPER_DIR` | The chosen Xcode |
+| `XQ_JOB_ID` | The job number. A nested `xq run` sees it and starts at once |
+| `XQ_SIM_UDID` | The first borrowed simulator |
+| `XQ_SIM_UDIDS` | All borrowed simulators, comma-separated |
+
+## Choosing the Xcode
+
+1. `xq run --xcode <.app path or version>`
+2. `XQ_XCODE`
+3. `DEVELOPER_DIR`
+4. `xcode-select -p` (skipped when it points at the Command Line Tools)
+5. The newest installed Xcode
+
+If the Xcode asked for in 1 or 2 is missing, or none is found at all, xq says so and exits with code 3.
+`xq xcode` shows the choice and the reason. `xq status`, the menu and `xq history` show which Xcode each job used.

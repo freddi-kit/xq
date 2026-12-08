@@ -1,0 +1,174 @@
+import Foundation
+import os
+
+/// State in ~/Library/Application Support/xq/ (state.json is protected by flock on state.lock).
+/// Settings live elsewhere (see Settings): ~/.xq for your own, .xq in a project
+public enum Store {
+    /// One folder for the state and the settings within a task, like XQ_HOME. The tests use it, because setting
+    /// XQ_HOME would change every test running in the same process
+    @TaskLocal public static var home: URL?
+
+    /// The state folder. XQ_HOME can point somewhere else (it then holds the settings too)
+    public static var directory: URL {
+        if let home { return home }
+        if let h = ProcessInfo.processInfo.environment["XQ_HOME"], !h.isEmpty { return URL(fileURLWithPath: h) }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("xq")
+    }
+
+    static var stateURL: URL { directory.appendingPathComponent("state.json") }
+    static var lockURL: URL { directory.appendingPathComponent("state.lock") }
+    /// When simulators became unused (State.simIdleSince)
+    static var idleURL: URL { directory.appendingPathComponent("idle.json") }
+    /// The config file in use (see activeConfig)
+    public static var configURL: URL { configURL(named: activeConfig.name) }
+    /// More config files: configs/<name>.json in the user folder
+    public static var configsDirectory: URL { Settings.userDirectory.appendingPathComponent("configs") }
+    /// The config chosen with xq config use or the menu bar
+    static var activeConfigURL: URL { Settings.userDirectory.appendingPathComponent("active-config") }
+    /// Your own policy scripts: policies/<name>.js in the user folder
+    public static var policiesDirectory: URL { Settings.userDirectory.appendingPathComponent("policies") }
+
+    /// The config in use: XQ_CONFIG (a name or a path) for this process, then the one chosen for everyone, then "default"
+    public static var activeConfig: (name: String, source: String) {
+        if let e = ProcessInfo.processInfo.environment["XQ_CONFIG"], !e.isEmpty { return (e, "XQ_CONFIG") }
+        if let s = try? String(contentsOf: activeConfigURL, encoding: .utf8) {
+            let n = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !n.isEmpty, FileManager.default.fileExists(atPath: configURL(named: n).path) { return (n, "chosen with xq config use") }
+        }
+        return ("default", "default")
+    }
+
+    /// "default" is config.json in the user folder; a name is configs/<name>.json; anything with a slash is a path
+    public static func configURL(named name: String) -> URL {
+        if name == "default" { return Settings.userDirectory.appendingPathComponent("config.json") }
+        let path = (name as NSString).expandingTildeInPath
+        if path.contains("/") { return URL(fileURLWithPath: path) }
+        return configsDirectory.appendingPathComponent(name.hasSuffix(".json") ? name : name + ".json")
+    }
+
+    /// "default" and every configs/*.json
+    public static func configNames() -> [String] {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: configsDirectory.path)) ?? []
+        return ["default"] + files.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }.sorted()
+    }
+
+    /// Use a config for everyone (the menu bar and every xq that has no XQ_CONFIG)
+    public static func useConfig(_ name: String) throws {
+        guard FileManager.default.fileExists(atPath: configURL(named: name).path) else {
+            throw XQError.usage("no config named \(name) (xq config list; make one with xq config new \(name))")
+        }
+        try ensureUserDirectory()
+        try Data((name + "\n").utf8).write(to: activeConfigURL, options: .atomic)
+    }
+
+    /// A new config file, copied from the one in use
+    public static func newConfig(_ name: String) throws -> URL {
+        guard name != "default", name.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil else {
+            throw XQError.usage("use letters, digits, - and _ for a config name (not \"default\")")
+        }
+        let url = configURL(named: name)
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw XQError.usage("\(url.path) already exists") }
+        try FileManager.default.createDirectory(at: configsDirectory, withIntermediateDirectories: true)
+        let data = try (try? Data(contentsOf: configURL)) ?? encoder.encode(Config())
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+
+    /// Set one key of the config in use (or of the project's .xq/config.json), keeping every other key
+    /// (also ones xq does not know, such as policyOptions)
+    public static func setConfigValue(_ key: String, _ value: Any?, in file: URL? = nil) throws {
+        let url = file ?? configURL
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var o = ((try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+        o[key] = value
+        let data = try JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: url, options: .atomic)
+    }
+
+    static func ensureDirectory() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    static func ensureUserDirectory() throws {
+        try FileManager.default.createDirectory(at: Settings.userDirectory, withIntermediateDirectories: true)
+    }
+
+    private static let encoder: JSONEncoder = {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }()
+
+    private static let decoder: JSONDecoder = {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }()
+
+    /// Takes the lock, reads the state, lets body modify it, and writes it back
+    public static func update<T>(_ body: (inout State) throws -> T) throws -> T {
+        try ensureDirectory()
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { throw XQError.io("cannot open lock file: \(lockURL.path)") }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { throw XQError.io("cannot take the lock") }
+        defer { flock(fd, LOCK_UN) }
+        var state = readState()
+        let before = state
+        let result = try body(&state)
+        if state != before {
+            let data = try encoder.encode(state)
+            try data.write(to: stateURL, options: .atomic)
+        }
+        if state.simIdleSince != before.simIdleSince {
+            try encoder.encode(state.simIdleSince).write(to: idleURL, options: .atomic)
+        }
+        return result
+    }
+
+    /// Read only (no lock; writes are atomic, so a half-written file is never read)
+    public static func readState() -> State {
+        var s = State()
+        if let data = try? Data(contentsOf: stateURL), let d = try? decoder.decode(State.self, from: data) { s = d }
+        if let data = try? Data(contentsOf: idleURL), let idle = try? decoder.decode([String: Date].self, from: data) {
+            s.simIdleSince = idle
+        }
+        return s
+    }
+
+    /// The config in use as JSON: the user's config file, with the project's .xq/config.json laid over it
+    public static func rawConfig() -> [String: Any] {
+        Settings.current.mergedConfig(userConfig: configURL)
+    }
+
+    /// The config in use (user file + project keys), with XQ_POLICY (if set) as its policy
+    public static func config() -> Config {
+        let raw = rawConfig()
+        var c = (try? JSONSerialization.data(withJSONObject: raw)).flatMap { try? decoder.decode(Config.self, from: $0) } ?? Config()
+        if let p = ProcessInfo.processInfo.environment["XQ_POLICY"], !p.isEmpty { c.policy = p }
+        return c
+    }
+
+    /// Writes the default settings if none exist
+    public static func writeDefaultConfigIfMissing() throws {
+        try ensureUserDirectory()
+        let url = configURL(named: "default")
+        guard !FileManager.default.fileExists(atPath: url.path) else { return }
+        try encoder.encode(Config()).write(to: url, options: .atomic)
+    }
+}
+
+public enum XQError: Error, CustomStringConvertible {
+    case io(String)
+    case usage(String)
+    case sim(String)
+    case xcode(String)
+
+    public var description: String {
+        switch self {
+        case .io(let s), .usage(let s), .sim(let s), .xcode(let s): s
+        }
+    }
+}

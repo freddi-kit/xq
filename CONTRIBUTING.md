@@ -1,0 +1,72 @@
+# Contributing
+
+Thanks for your interest in xq! Bug reports, ideas and pull requests are welcome.
+
+## Building and testing
+
+```sh
+swift build                # debug build of xq and xq-menu
+swift test                 # unit tests (Swift Testing)
+./install.sh               # release build, installed into ~/.local/bin
+```
+
+Requirements: Xcode 26 or later (Swift 6.2), on a macOS that runs Xcode 26. The built tools run on macOS 14 or later.
+
+**Don't test against your real queue.** Other terminals and agents on your Mac use the state in
+`~/Library/Application Support/xq/` and the settings in `~/.xq/`. Point `XQ_HOME` at a scratch folder when you try
+things by hand. It then holds both the state and the settings. A project's `.xq/` folder at or above the current
+folder still applies.
+
+```sh
+export XQ_HOME=$(mktemp -d)
+.build/debug/xq run --label demo -- sleep 30 &
+.build/debug/xq status
+.build/debug/xq-menu --render menu.png    # draw the menu for this state into an image
+.build/debug/xq log -f                     # watch what xq does
+```
+
+A build from a checkout uses the package's `policies/` folder as its bundled policies, so you can edit them in place.
+
+## Debugging
+
+xq logs to Apple's unified logging, subsystem `io.github.freddi-kit.xq`. Use `xq log` (`-f` to follow,
+`--category` for one category) or Console.app. Debug entries are only recorded while someone streams them, or after
+the `sudo log config` command in `xq help log`. See [Debugging](docs/how-it-works.md#debugging).
+
+The unit tests log to `io.github.freddi-kit.xq.tests`, so their fake jobs never show up in `xq log`. Tests that
+need the state file run inside `Store.$home.withValue(folder)`, which points the state and the settings at a scratch
+folder for that task only (like `XQ_HOME`, but without changing other tests).
+
+## Layout
+
+| Path | What is there |
+|---|---|
+| `Sources/XQCore/` | Everything that is not UI. The model and the state file (`Model`, `Store`), where settings and policy scripts are found (`Settings`), the queue rules (`Scheduler`, `Planner`), policies (`Policy`), admit, hold, front, cancel and manual leases (`Control`), the MCP server of `xq mcp` and its tools (`MCPServer`), the process table (`Procs`), machine measurements (`Resources`), simulators (`Sims`), Xcode selection (`Xcode`), what `xq status` shows (`Snapshot`) and the loggers (`Log`) |
+| `Sources/xq/` | The command-line tool, one file per group of subcommands (swift-argument-parser) |
+| `Sources/XQMenu/` | The SwiftUI menu bar app |
+| `Tests/XQCoreTests/` | Unit tests for XQCore |
+| `policies/` | Bundled policy scripts (installed to `$PREFIX/share/xq/policies` by `install.sh`) |
+| `docs/` | User documentation |
+
+## Guidelines
+
+- **Keep the state file compatible.** Running `xq run` processes may be an older build. When you add a field,
+  decode it with `decodeIfPresent` and give it a default, so old and new versions can share the file.
+- **Change the state only inside `Store.update`.** It holds the lock.
+- **Keep the menu bar app light.** No work every second. Do heavy work only while the menu is open.
+- **Avoid machine-specific rules in the core.** Put them in a policy script or a config key.
+- **No `print`.** In the command-line tool, a command's result (what scripts read) goes through `output()`, and
+  messages for the person go through `say()` and `fail()` (stderr, also logged). For debugging, log with the
+  loggers in `Log` (`Log.queue`, `Log.sims` and so on) at a fitting level, not with `print`. Use `debug` for
+  anything that happens every few seconds.
+- **English** for all output, UI and comments. Write short, plain sentences.
+- Swift 6 language mode with strict concurrency; no warnings.
+- Add or update tests for any change to scheduling, cleanup or policies, and update `docs/` and `CHANGELOG.md`.
+
+## Pull requests
+
+1. Fork and create a branch.
+2. Make sure `swift build` and `swift test` pass.
+3. Describe the problem and how you checked the fix. For menu changes, attach a `--render` image (light and dark).
+
+By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).

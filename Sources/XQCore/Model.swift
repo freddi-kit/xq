@@ -1,0 +1,338 @@
+import Foundation
+
+/// CPU and memory used by a job (sampled every 5 seconds by xq run)
+public struct Usage: Codable, Equatable, Sendable {
+    /// Current values (cores, GB)
+    public var cores = 0.0
+    public var gb = 0.0
+    /// Average cores and peak memory
+    public var avgCores = 0.0
+    public var peakGB = 0.0
+    public var samples = 0
+
+    public init() {}
+
+    public mutating func add(cores c: Double, gb g: Double) {
+        cores = c
+        gb = g
+        avgCores = (avgCores * Double(samples) + c) / Double(samples + 1)
+        peakGB = max(peakGB, g)
+        samples += 1
+    }
+}
+
+/// One queued job (one invocation of xq run)
+public struct Job: Codable, Equatable, Identifiable, Sendable {
+    public enum Phase: String, Codable, Sendable { case waiting, running }
+
+    /// An admit or a hold, given by an agent (the MCP tools) or a person (xq admit, xq hold, the menu bar)
+    public struct Decision: Codable, Equatable, Sendable {
+        public enum Kind: String, Codable, Sendable { case admit, hold }
+
+        public var kind: Kind
+        /// Why (required for a hold, shown in xq status, the menu and the waiting xq run)
+        public var reason: String?
+        /// Who decided: "MCP", "xq admit", "menu" and so on
+        public var by: String
+        public var at: Date
+
+        public init(kind: Kind, reason: String?, by: String, at: Date = Date()) {
+            self.kind = kind
+            self.reason = reason
+            self.by = by
+            self.at = at
+        }
+
+        /// "admitted (MCP): reason", "held (xq hold): reason"
+        public var text: String {
+            let r = reason.map { $0.isEmpty ? "" : ": " + $0 } ?? ""
+            return (kind == .admit ? "admitted" : "held") + " (\(by))" + r
+        }
+    }
+
+    public var id: Int
+    public var label: String
+    /// Where it was started (the project folder)
+    public var cwd: String
+    public var argv: [String]
+    /// The xq run process (if it has died, the job is cleaned up)
+    public var wrapperPid: Int32
+    /// The process of the command being run (once started)
+    public var childPid: Int32?
+    public var phase: Phase
+    /// Simulators (UDIDs) this job has borrowed
+    public var sims: [String]
+    public var created: Date
+    public var started: Date?
+    /// Position in the queue (smaller goes first; jumping the queue sets it below the current front)
+    public var order: Double
+    /// The Xcode to use (passed to the command via DEVELOPER_DIR)
+    public var xcode: Xcode?
+    /// Runs alone (does not start while others run, and nothing else starts while it runs)
+    public var solo = false
+    /// Estimates given with xq run --cores / --mem (nil means automatic)
+    public var userCores: Double?
+    public var userGB: Double?
+    /// Measured usage
+    public var usage: Usage?
+    /// The policy that admitted the job (xq policy), kept in the history to compare policies
+    public var policy: String?
+    /// An admit lets the job past the room check (beyond slots); a hold keeps it waiting. nil: the policy decides
+    public var decision: Decision?
+    /// Under the agent policy: when the job first waited for an agent (agentTimeoutSeconds counts from here)
+    public var agentWaitSince: Date?
+
+    public init(id: Int, label: String, cwd: String, argv: [String], wrapperPid: Int32, sims: [String],
+                xcode: Xcode? = nil, created: Date = Date()) {
+        self.id = id
+        self.label = label
+        self.cwd = cwd
+        self.argv = argv
+        self.wrapperPid = wrapperPid
+        self.phase = .waiting
+        self.sims = sims
+        self.created = created
+        self.order = Double(id)
+        self.xcode = xcode
+    }
+
+    // Also reads state.json from older versions (missing fields get defaults)
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? "?"
+        cwd = try c.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        argv = try c.decodeIfPresent([String].self, forKey: .argv) ?? []
+        wrapperPid = try c.decode(Int32.self, forKey: .wrapperPid)
+        childPid = try c.decodeIfPresent(Int32.self, forKey: .childPid)
+        phase = try c.decodeIfPresent(Phase.self, forKey: .phase) ?? .waiting
+        sims = try c.decodeIfPresent([String].self, forKey: .sims) ?? []
+        created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
+        started = try c.decodeIfPresent(Date.self, forKey: .started)
+        order = try c.decodeIfPresent(Double.self, forKey: .order) ?? Double(id)
+        xcode = try? c.decodeIfPresent(Xcode.self, forKey: .xcode)
+        solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
+        userCores = try c.decodeIfPresent(Double.self, forKey: .userCores)
+        userGB = try c.decodeIfPresent(Double.self, forKey: .userGB)
+        usage = try? c.decodeIfPresent(Usage.self, forKey: .usage)
+        policy = try c.decodeIfPresent(String.self, forKey: .policy)
+        decision = try? c.decodeIfPresent(Decision.self, forKey: .decision)
+        agentWaitSince = try? c.decodeIfPresent(Date.self, forKey: .agentWaitSince)
+    }
+
+    public var admitted: Bool { decision?.kind == .admit }
+    public var held: Bool { decision?.kind == .hold }
+
+    /// Identifies the project (the -derivedDataPath if given, otherwise the folder it was started in).
+    /// Jobs with the same key do not run at the same time (they would fight over DerivedData),
+    /// except when both only run tests that are already built (see XcodeAction.readsProductsOnly)
+    public var projectKey: String {
+        if let i = argv.firstIndex(of: "-derivedDataPath"), i + 1 < argv.count { return (argv[i + 1] as NSString).standardizingPath }
+        return (cwd as NSString).standardizingPath
+    }
+
+    /// Only runs tests that are already built (xcodebuild test-without-building), so it does not write the build products
+    public var readsProductsOnly: Bool { XcodeAction.readsProductsOnly(argv) }
+
+    /// Must not run at the same time as other (same DerivedData, and at least one of them builds)
+    public func clashes(with other: Job) -> Bool {
+        projectKey == other.projectKey && !(readsProductsOnly && other.readsProductsOnly)
+    }
+
+    /// Project name (last component of the folder)
+    public var project: String { (cwd as NSString).lastPathComponent }
+}
+
+/// A simulator lease (xq sim take, or xq run --sim)
+public struct Lease: Codable, Equatable, Sendable {
+    public var udid: String
+    public var name: String
+    public var label: String
+    /// The job that borrowed it (for xq run --sim). Returned when that job ends
+    public var jobId: Int?
+    /// Treated as returned after this time (for xq sim take)
+    public var until: Date?
+    public var since: Date
+    /// Treated as returned once this process exits (xq sim take --owner; nothing is left behind if the script is killed)
+    public var ownerPid: Int32?
+
+    public init(udid: String, name: String, label: String, jobId: Int? = nil, until: Date? = nil, since: Date = Date(),
+                ownerPid: Int32? = nil) {
+        self.udid = udid
+        self.name = name
+        self.label = label
+        self.jobId = jobId
+        self.until = until
+        self.since = since
+        self.ownerPid = ownerPid
+    }
+}
+
+/// Record of a finished job
+public struct Done: Codable, Equatable, Sendable {
+    public var id: Int
+    public var label: String
+    public var project: String
+    /// Exit code (128 + signal if killed by a signal). nil means it was cancelled before starting
+    public var status: Int32?
+    public var started: Date?
+    public var ended: Date
+    /// The Xcode used (e.g. Xcode 27.0)
+    public var xcode: String?
+    /// Average cores and peak memory (only when measured; used for later estimates)
+    public var avgCores: Double?
+    public var peakGB: Double?
+    /// The policy that admitted the job
+    public var policy: String? = nil
+}
+
+/// Shared state (state.json)
+public struct State: Codable, Equatable, Sendable {
+    public var nextId = 1
+    public var jobs: [Job] = []
+    public var leases: [Lease] = []
+    public var history: [Done] = []
+    /// For booted but unused simulators, when they became unused (per UDID).
+    /// Stored in idle.json rather than state.json (an older xq rewriting state.json would drop fields it doesn't know)
+    public var simIdleSince: [String: Date] = [:]
+
+    enum CodingKeys: String, CodingKey { case nextId, jobs, leases, history }
+
+    public init() {}
+
+    public static let historyLimit = 50
+
+    public var running: [Job] { jobs.filter { $0.phase == .running } }
+    /// Waiting jobs (in queue order)
+    public var waiting: [Job] { jobs.filter { $0.phase == .waiting }.sorted { ($0.order, $0.id) < ($1.order, $1.id) } }
+
+    /// Jump the queue: move to the front of the waiting jobs. Running jobs are not stopped
+    @discardableResult
+    public mutating func moveToFront(_ id: Int) -> Bool {
+        guard let i = jobs.firstIndex(where: { $0.id == id && $0.phase == .waiting }) else { return false }
+        let front = waiting.first?.order ?? jobs[i].order
+        if waiting.first?.id != id { jobs[i].order = front - 1 }
+        return true
+    }
+
+    /// Admit or hold a waiting job, or clear its decision (nil). Clearing also restarts the agent timeout.
+    /// Returns false when the job is not waiting
+    @discardableResult
+    public mutating func decide(_ id: Int, _ decision: Job.Decision?) -> Bool {
+        guard let i = jobs.firstIndex(where: { $0.id == id && $0.phase == .waiting }) else { return false }
+        jobs[i].decision = decision
+        if decision == nil { jobs[i].agentWaitSince = nil }
+        return true
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        nextId = try c.decodeIfPresent(Int.self, forKey: .nextId) ?? 1
+        jobs = try c.decodeIfPresent([Job].self, forKey: .jobs) ?? []
+        leases = try c.decodeIfPresent([Lease].self, forKey: .leases) ?? []
+        history = try c.decodeIfPresent([Done].self, forKey: .history) ?? []
+    }
+
+    public mutating func record(_ job: Job, status: Int32?, at now: Date = Date()) {
+        let u = job.usage.flatMap { $0.samples >= 2 ? $0 : nil }   // runs under 10 seconds are not used for estimates
+        history.append(Done(id: job.id, label: job.label, project: job.project, status: status, started: job.started, ended: now,
+                            xcode: job.xcode?.short, avgCores: u?.avgCores, peakGB: u?.peakGB, policy: job.policy))
+        if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
+    }
+}
+
+/// Settings (config.json)
+public struct Config: Codable, Equatable, Sendable {
+    /// Number of jobs that may always run (an xcodebuild outside xq also counts as one)
+    public var slots = 1
+    // The following are automatic when omitted (xq computes them from the machine and past jobs). A written value wins
+    /// Maximum number of jobs running at once
+    public var maxSlots: Int?
+    /// Per-job estimate: CPU cores
+    public var jobCores: Double?
+    /// Per-job estimate: memory (GB, including the simulator)
+    public var jobGB: Double?
+    /// Memory to keep free for other work (GB)
+    public var reserveGB: Double?
+    /// Rule for adding more: thermal state at or below this (0 nominal, 1 fair, 2 serious)
+    public var maxThermal = 1
+    /// Rule for adding more: this many seconds since the last job started (to see its startup load first)
+    public var rampSeconds = 90.0
+    /// nice value for commands (0 means none)
+    public var nice: Int32 = 10
+    /// If a process with one of these names runs outside xq, treat it as busy and wait
+    public var watch = ["xcodebuild"]
+    /// Simulators never lent out (UDIDs)
+    public var neverUse: [String] = []
+    /// Simulators never shut down (UDIDs), not even by sim tidy
+    public var keepBooted: [String] = []
+    /// Lease length for xq sim take (minutes)
+    public var leaseMinutes = 60
+    /// Shut down a simulator after it has been unused for this many minutes (checked by the menu bar app; 0 disables).
+    /// Borrowing one (xq run --sim, xq sim take) boots it if it is shut down
+    public var idleShutdownMinutes = 3
+    /// When adding one more, allow it if any CPU is free at all (even less than one job's estimate). Memory and thermal state are still checked
+    public var squeeze = false
+    /// Allow CPU load up to this many cores (defaults to the core count; set it higher to pack in more)
+    public var coreLimit: Double?
+    /// When measuring free CPU, subtract the cores used by jobs running inside xq from the load (when cpuScope is machine)
+    public var discountOwnJobs = false
+    /// How free CPU is measured. builds: count only cores used by builds and simulators (ignores other apps).
+    /// machine: usage of the whole machine
+    public var cpuScope = "builds"
+    /// The policy that decides whether one more job fits beyond slots (xq policy). Built-in: "cores" (the default; CPU cores,
+    /// using squeeze, coreLimit, cpuScope and discountOwnJobs above) and "sims" (a job is a build plus one simulator; the limit
+    /// comes from memory or maxSlots; adding one checks free memory, memory pressure, thermal state and ramp-up, not CPU).
+    /// "agent" waits for an agent (the MCP tool admit) or a person (xq admit) to admit each job beyond slots.
+    /// Anything else names a JavaScript file: "name" for policies/name.js in the xq folder, or a path to a .js file.
+    /// XQ_POLICY overrides it for one process
+    public var policy: String?
+    /// For the agent policy: after this many seconds without an admit or a hold, the built-in rule (cores) decides.
+    /// 0 waits for an agent forever
+    public var agentTimeoutSeconds = 0.0
+
+    public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Config()
+        slots = try c.decodeIfPresent(Int.self, forKey: .slots) ?? d.slots
+        // Zero or negative values are treated as unset (automatic)
+        maxSlots = try c.decodeIfPresent(Int.self, forKey: .maxSlots).flatMap { $0 > 0 ? $0 : nil }
+        jobCores = try c.decodeIfPresent(Double.self, forKey: .jobCores).flatMap { $0 > 0 ? $0 : nil }
+        jobGB = try c.decodeIfPresent(Double.self, forKey: .jobGB).flatMap { $0 > 0 ? $0 : nil }
+        reserveGB = try c.decodeIfPresent(Double.self, forKey: .reserveGB).flatMap { $0 >= 0 ? $0 : nil }
+        maxThermal = try c.decodeIfPresent(Int.self, forKey: .maxThermal) ?? d.maxThermal
+        rampSeconds = try c.decodeIfPresent(Double.self, forKey: .rampSeconds) ?? d.rampSeconds
+        nice = try c.decodeIfPresent(Int32.self, forKey: .nice) ?? d.nice
+        watch = try c.decodeIfPresent([String].self, forKey: .watch) ?? d.watch
+        neverUse = try c.decodeIfPresent([String].self, forKey: .neverUse) ?? d.neverUse
+        keepBooted = try c.decodeIfPresent([String].self, forKey: .keepBooted) ?? d.keepBooted
+        leaseMinutes = try c.decodeIfPresent(Int.self, forKey: .leaseMinutes) ?? d.leaseMinutes
+        idleShutdownMinutes = try c.decodeIfPresent(Int.self, forKey: .idleShutdownMinutes) ?? d.idleShutdownMinutes
+        squeeze = try c.decodeIfPresent(Bool.self, forKey: .squeeze) ?? d.squeeze
+        coreLimit = try c.decodeIfPresent(Double.self, forKey: .coreLimit).flatMap { $0 > 0 ? $0 : nil }
+        discountOwnJobs = try c.decodeIfPresent(Bool.self, forKey: .discountOwnJobs) ?? d.discountOwnJobs
+        cpuScope = try c.decodeIfPresent(String.self, forKey: .cpuScope) ?? d.cpuScope
+        policy = try c.decodeIfPresent(String.self, forKey: .policy)
+        agentTimeoutSeconds = max(0, try c.decodeIfPresent(Double.self, forKey: .agentTimeoutSeconds) ?? d.agentTimeoutSeconds)
+    }
+}
+
+/// What an xcodebuild command line does
+public enum XcodeAction {
+    /// Actions that write build products into DerivedData
+    static let writing: Set<String> = ["build", "build-for-testing", "test", "archive", "analyze", "clean", "install",
+                                       "installsrc", "installhdrs", "installloc", "docbuild"]
+
+    /// Every xcodebuild action
+    public static let all: Set<String> = writing.union(["test-without-building"])
+
+    /// True when the command is xcodebuild test-without-building and nothing that builds.
+    /// Any of the building words anywhere (even as a scheme name) counts as building, which errs on the safe side
+    public static func readsProductsOnly(_ argv: [String]) -> Bool {
+        guard let x = argv.firstIndex(where: { ($0 as NSString).lastPathComponent == "xcodebuild" }) else { return false }
+        let rest = argv[(x + 1)...]
+        return rest.contains("test-without-building") && !rest.contains(where: writing.contains)
+    }
+}

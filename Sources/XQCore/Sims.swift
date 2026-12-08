@@ -1,0 +1,117 @@
+import Foundation
+import os
+
+/// One simulator (xcrun simctl list devices available -j)
+public struct Sim: Equatable, Sendable {
+    public var udid: String
+    public var name: String
+    /// e.g. com.apple.CoreSimulator.SimRuntime.iOS-27-0
+    public var runtime: String
+    public var booted: Bool
+
+    public init(udid: String, name: String, runtime: String, booted: Bool) {
+        self.udid = udid
+        self.name = name
+        self.runtime = runtime
+        self.booted = booted
+    }
+
+    /// e.g. iOS 27.0 (for display)
+    public var os: String {
+        let r = runtime.replacingOccurrences(of: "com.apple.CoreSimulator.SimRuntime.", with: "")
+        guard let dash = r.firstIndex(of: "-") else { return r }
+        return r[..<dash] + " " + r[r.index(after: dash)...].replacingOccurrences(of: "-", with: ".")
+    }
+}
+
+public enum Sims {
+    /// xcode: list with this Xcode's simctl (nil uses the normally selected Xcode)
+    public static func list(xcode: Xcode? = nil) async -> [Sim] {
+        let x: Xcode? = if let xcode { xcode } else { try? await Xcodes.resolve() }
+        guard let out = await Shell.run("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"], env: Xcodes.environment(for: x)),
+              let data = out.data(using: .utf8) else { return [] }
+        return parse(data)
+    }
+
+    static func parse(_ data: Data) -> [Sim] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let devices = root["devices"] as? [String: [[String: Any]]] else { return [] }
+        var out: [Sim] = []
+        for (runtime, list) in devices {
+            for d in list {
+                guard let udid = d["udid"] as? String, let name = d["name"] as? String else { continue }
+                out.append(Sim(udid: udid, name: name, runtime: runtime, booted: (d["state"] as? String) == "Booted"))
+            }
+        }
+        return out.sorted { ($0.name, $0.runtime) < ($1.name, $1.runtime) }
+    }
+
+    /// One simulator by name or UDID. If several share the name, the newest OS wins
+    public static func resolve(_ key: String, in sims: [Sim]) -> Sim? {
+        if let s = sims.first(where: { $0.udid.caseInsensitiveCompare(key) == .orderedSame }) { return s }
+        return sims.filter { $0.name == key }.max { $0.runtime.compare($1.runtime, options: .numeric) == .orderedAscending }
+    }
+
+    /// Boots the simulator if it is shut down and waits until it has finished booting (returns at once if already booted)
+    public static func boot(_ udid: String, xcode: Xcode?) async {
+        let env = Xcodes.environment(for: xcode)
+        let start = Date()
+        Log.sims.info("booting \(udid, privacy: .public)")
+        let boot = await Shell.run("/usr/bin/xcrun", ["simctl", "boot", udid], env: env)
+        let status = await Shell.run("/usr/bin/xcrun", ["simctl", "bootstatus", udid, "-b"], env: env)
+        let took = Date().timeIntervalSince(start)
+        if boot != nil, status != nil {
+            Log.sims.notice("booted \(udid, privacy: .public) in \(took, format: .fixed(precision: 1), privacy: .public) s")
+        } else {
+            Log.sims.error("could not run simctl to boot \(udid, privacy: .public)")
+        }
+    }
+
+    public static func shutdown(_ udid: String, xcode: Xcode?) async {
+        let ok = await Shell.run("/usr/bin/xcrun", ["simctl", "shutdown", udid], env: Xcodes.environment(for: xcode)) != nil
+        if ok {
+            Log.sims.notice("shut down \(udid, privacy: .public)")
+        } else {
+            Log.sims.error("could not run simctl to shut down \(udid, privacy: .public)")
+        }
+    }
+
+    /// Shuts down unused simulators (called by the menu bar app whenever it lists simulators). Returns the ones shut down.
+    /// While shutting down, a lease labeled as such is added so anyone trying to borrow them waits.
+    /// procs: a fresh process table if the caller already has one
+    public static func shutdownIdle(sims: [Sim], procs given: ProcTable? = nil) async -> [Sim] {
+        let procs: ProcTable
+        if let given, given.real { procs = given } else { procs = await ProcTable.current() }
+        let cfg = Store.config()
+        let me = ProcessInfo.processInfo.processIdentifier
+        let label = "xq (idle shutdown)"
+        let targets: [Sim] = (try? Store.update { s in
+            Scheduler.tidy(&s, procs: procs)
+            let t = Scheduler.idleSims(&s, sims: sims, procs: procs, config: cfg)
+            for sim in t {
+                s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: Date().addingTimeInterval(180), ownerPid: me))
+            }
+            return t
+        }) ?? []
+        guard !targets.isEmpty else { return [] }
+        for t in targets {
+            let what = "\(t.name) (\(t.os), \(t.udid))"
+            Log.sims.notice("idle shutdown of \(what, privacy: .public): unused for \(cfg.idleShutdownMinutes, privacy: .public) min")
+        }
+        let xcode = try? await Xcodes.resolve()
+        for t in targets { await shutdown(t.udid, xcode: xcode) }
+        _ = try? Store.update { s in
+            s.leases.removeAll { l in l.label == label && l.ownerPid == me && targets.contains { $0.udid == l.udid } }
+        }
+        return targets
+    }
+
+    /// Simulators used by xcodebuild etc. outside xq (those with the UDID in their arguments)
+    public static func usedBy(_ procs: [Proc], sims: [Sim]) -> [String: Proc] {
+        var out: [String: Proc] = [:]
+        for p in procs {
+            for s in sims where p.args.localizedCaseInsensitiveContains(s.udid) { out[s.udid] = p }
+        }
+        return out
+    }
+}

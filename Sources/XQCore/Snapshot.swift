@@ -1,0 +1,277 @@
+import Foundation
+
+/// Current status (shown by xq status and the menu bar app)
+public struct Snapshot: Sendable {
+    public var state: State
+    public var config: Config
+    /// Watched processes running outside xq
+    public var foreign: [Proc]
+    /// Watched processes among the descendants of running jobs (xcodebuild running inside them)
+    public var inside: [Int: [Proc]]
+    public var sims: [Sim]
+    /// Simulators used by processes outside xq
+    public var simUsers: [String: Proc]
+    public var resources: Resources
+    public var taken: Date
+    /// Cores used by jobs running inside xq
+    public var ownCores: Double = 0
+    /// Cores used by builds and simulators
+    public var buildCores: Double = 0
+    /// What the custom policy said about the next job
+    public var policy: Policy.Outcome = .builtin
+    /// Why the head of the queue waits (nil: it starts at its next check, or nothing waits)
+    public var headBlocker: Scheduler.Blocker?
+    /// What counts against slots: running jobs plus watched programs outside xq
+    public var occupied = 0
+
+    /// The process table this snapshot was made from (reused for idle simulator shutdown)
+    public var procs = ProcTable([])
+
+    /// Cleans up, then reads (takes the lock). sims: whether to call simctl (a little slow).
+    /// light: skip the CPU measurement and the policy (for the menu bar icon while the menu is closed).
+    /// policy: whether to ask the policy about the next job (commands that do not show it skip it).
+    /// The policy is asked after the lock is released, so a slow script never blocks the queue
+    public static func take(sims includeSims: Bool = true, previousSims: [Sim] = [], light: Bool = false,
+                            policy: Bool? = nil) async -> Snapshot {
+        async let measuring: Resources = light ? Resources.current() : await Resources.measured()
+        let procs = await ProcTable.current()
+        let machine = await measuring
+        let state = (try? Store.update { s -> State in
+            Scheduler.tidy(&s, procs: procs)
+            return s
+        }) ?? Store.readState()
+        let sims = includeSims ? await Sims.list() : previousSims
+        var snap = await make(state: state, config: Store.config(), procs: procs, sims: sims, resources: machine,
+                              evaluatePolicy: policy ?? !light)
+        snap.procs = procs
+        return snap
+    }
+
+    public static func make(state: State, config: Config, procs: ProcTable, sims: [Sim], resources: Resources = .current(),
+                            evaluatePolicy: Bool = true, now: Date = Date()) async -> Snapshot {
+        let foreign = procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(state), waiters: state.jobs.map(\.wrapperPid))
+        var inside: [Int: [Proc]] = [:]
+        for j in state.running {
+            inside[j.id] = procs.descendants(of: j.wrapperPid).filter { $0.names.contains(where: config.watch.contains) }
+        }
+        var policy = Policy.Outcome.builtin
+        let head = state.waiting.first
+        if evaluatePolicy, Policy.isCustom(config) {
+            let job = head
+            let builtin = Scheduler.builtinRule(for: job, state: state, procs: procs, config: config, resources: resources, now: now)
+            policy = await Policy.decide(config: config, context: Policy.context(job: job, state: state, procs: procs, config: config,
+                                                                                  resources: resources, builtin: builtin, now: now))
+        }
+        // An admit or a hold of the head wins over the policy's answer (Scheduler.blocker)
+        let decided: Policy.Decision? = if case .decided(let d) = policy { d } else { nil }
+        let headBlocker = head.flatMap {
+            Scheduler.blocker(for: $0.id, state: state, procs: procs, config: config, resources: { resources }, policy: decided, now: now)
+        }
+        return Snapshot(state: state, config: config, foreign: foreign, inside: inside, sims: sims,
+                        simUsers: Sims.usedBy(foreign, sims: sims), resources: resources, taken: now,
+                        ownCores: Scheduler.ownCores(state: state, procs: procs),
+                        buildCores: Scheduler.buildCores(state: state, procs: procs, foreignRoots: procs.roots(of: foreign)),
+                        policy: policy, headBlocker: headBlocker,
+                        occupied: state.running.count + procs.roots(of: foreign).count)
+    }
+
+    /// Nothing is running or waiting
+    public var idle: Bool { state.jobs.isEmpty && foreign.isEmpty }
+
+    /// Simulators worth showing: booted, leased, in use outside xq, or named in the settings
+    public var notableSims: [Sim] {
+        let leased = Set(state.leases.map(\.udid))
+        let listed = Set(config.neverUse + config.keepBooted)
+        return sims.filter { $0.booted || leased.contains($0.udid) || simUsers[$0.udid] != nil || listed.contains($0.udid) }
+    }
+
+    public func lease(_ udid: String) -> Lease? { state.leases.first { $0.udid == udid } }
+
+    /// Slot summary, e.g. "limit 2 (automatic: 10 cores ÷ 4 cores per job)"
+    public var slotText: String {
+        if let label = Policy.label(config) { return "policy: \(label) (it decides beyond slots \(max(1, config.slots)))" }
+        if Policy.byAgent(config) {
+            let t = config.agentTimeoutSeconds
+            return "policy: agent (an agent or a person admits each job beyond slots \(max(1, config.slots))"
+                + (t > 0 ? String(format: ", or the built-in rule after %g s)", t) : ")")
+        }
+        let c = Planner.capacity(config: config, resources: resources, history: state.history)
+        return "limit \(c.slots) (\(c.why))"
+    }
+
+    /// Whether the next job (the head of the queue, or an ordinary job if none) could be admitted as one more
+    public var roomText: String {
+        if let free = freeSlotText { return "room for one more (\(free))" }
+        if Policy.byAgent(config) { return agentRoomText }
+        let name = Policy.label(config) ?? ""
+        switch policy {
+        case .decided(let d): return d.allow ? "room for one more (\(name)\(d.reason.isEmpty ? "" : ": " + d.reason))" : "no room for one more: \(d.reason) (\(name))"
+        case .failed(let why): return "policy failed — \(why) (using the built-in rule). " + builtinRoomText
+        case .builtin: return builtinRoomText
+        }
+    }
+
+    /// Whether one more job fits, and why (short, for the menu)
+    public var room: (fits: Bool, reason: String) {
+        if let free = freeSlotText { return (true, free) }
+        if Policy.byAgent(config) {
+            if let head = state.waiting.first, head.admitted { return (true, "#\(head.id) is admitted") }
+            return (false, "an agent or a person admits each job beyond slots (xq admit, or the MCP tool admit)")
+        }
+        switch policy {
+        case .decided(let d): return (d.allow, d.reason)
+        case .failed(let why): return (false, "policy failed: \(why)")
+        case .builtin:
+            let e = Planner.estimate(for: state.waiting.first, history: state.history, config: config, resources: resources)
+            if let why = Planner.shortage(e, config: config, resources: resources, ownCores: ownCores, buildCores: buildCores) { return (false, why) }
+            return (true, e.text)
+        }
+    }
+
+    /// Set while fewer than slots are busy: the next job starts without asking the policy
+    var freeSlotText: String? {
+        let slots = max(1, config.slots)
+        return occupied < slots ? "\(occupied) of \(slots) slots in use" : nil
+    }
+
+    /// "One more" under the agent policy
+    var agentRoomText: String {
+        if let b = headBlocker, case .awaitingAgent = b { return "no room for one more: " + b.text }
+        if let head = state.waiting.first, head.admitted { return "#\(head.id) is admitted, so the room check is skipped" }
+        return "one more starts when an agent or a person admits it (xq admit, or the MCP tool admit)"
+    }
+
+    /// "One more" under the built-in rule
+    var builtinRoomText: String {
+        let e = Planner.estimate(for: state.waiting.first, history: state.history, config: config, resources: resources)
+        if let why = Planner.shortage(e, config: config, resources: resources, ownCores: ownCores, buildCores: buildCores) { return "no room for one more: " + why }
+        let used = Planner.bySims(config) ? "" : Planner.buildsOnly(config)
+            ? String(format: "builds and simulators use %.1f/%g cores, ", buildCores, Planner.coreLimit(config, resources)) : ""
+        return "room for one more (\(used)\(e.text))"
+    }
+}
+
+/// Formatting into text
+public enum Format {
+    public static func duration(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        if s < 60 { return "\(s) sec" }
+        if s < 3_600 { return "\(s / 60) min" }
+        return "\(s / 3_600) h \(s % 3_600 / 60) min"
+    }
+
+    public static func since(_ d: Date?, now: Date = Date()) -> String {
+        guard let d else { return "" }
+        return duration(Int(now.timeIntervalSince(d)))
+    }
+
+    /// A command line, quoting arguments that contain spaces
+    public static func command(_ argv: [String]) -> String {
+        argv.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ")
+    }
+
+    /// The gist of a command line for small spaces: the program name, the project or scheme, and the xcodebuild actions.
+    /// Never cut in the middle
+    public static func brief(_ args: String) -> String {
+        let t = args.split(separator: " ").map(String.init)
+        guard let first = t.first else { return "" }
+        var out = [(first as NSString).lastPathComponent]
+        let named = ["-scheme", "-project", "-workspace", "-target"]
+        var i = 1
+        while i < t.count {
+            if named.contains(t[i]), i + 1 < t.count {
+                out.append("\(t[i]) \((t[i + 1] as NSString).lastPathComponent)")
+                i += 2
+                continue
+            }
+            if XcodeAction.all.contains(t[i]) { out.append(t[i]) }
+            i += 1
+        }
+        if out.count == 1, t.count > 1 { out.append(contentsOf: t.dropFirst().prefix(3).map { ($0 as NSString).lastPathComponent }) }
+        return out.joined(separator: " ")
+    }
+
+    public static func status(_ code: Int32?) -> String {
+        guard let c = code else { return "cancelled" }
+        switch c {
+        case 0: return "succeeded"
+        case -1: return "xq run died"
+        default: return "failed (\(c))"
+        }
+    }
+
+    public static func simLine(_ sim: Sim, in snap: Snapshot) -> String {
+        var tags: [String] = [sim.booted ? "booted" : "shut down"]
+        if snap.config.neverUse.contains(sim.udid) { tags.append("never used") }
+        if snap.config.keepBooted.contains(sim.udid) { tags.append("kept booted") }
+        if let l = snap.lease(sim.udid) {
+            tags.append("lent to \(l.label)" + (l.until.map { " (\(duration(Int($0.timeIntervalSinceNow))) left)" } ?? ""))
+        } else if let p = snap.simUsers[sim.udid] {
+            tags.append("outside xq: \(p.displayName) pid \(p.pid)")
+        } else if !snap.config.neverUse.contains(sim.udid) {
+            tags.append("free")
+            // Unused: how long until it is shut down (the menu bar app shuts it down)
+            if sim.booted, snap.config.idleShutdownMinutes > 0, let since = snap.state.simIdleSince[sim.udid] {
+                let left = Double(snap.config.idleShutdownMinutes) * 60 - Date().timeIntervalSince(since)
+                tags.append("shutdown in \(duration(max(0, Int(left))))")
+            }
+        }
+        return "\(sim.name) (\(sim.os)) \(sim.udid.prefix(8))  " + tags.joined(separator: ", ")
+    }
+
+    /// Body of xq status
+    public static func report(_ snap: Snapshot, history: Int = 5) -> String {
+        var out: [String] = []
+        let st = snap.state
+        out.append("Machine: \(snap.resources.text)")
+        out.append("  \(snap.slotText)")
+        out.append("  \(snap.roomText)")
+        out.append("Running:" + (st.running.isEmpty ? " none" : ""))
+        for j in st.running {
+            out.append("  #\(j.id) \(j.label) (\(j.project))  \(since(j.started))  pid \(j.childPid.map(String.init) ?? "-")" + (j.xcode.map { "  \($0.short)" } ?? "")
+                + (j.solo ? "  solo" : ""))
+            out.append("      \(command(j.argv))")
+            if let u = j.usage, u.samples > 0 {
+                out.append(String(format: "      usage: now %.1f cores, %.1f GB (avg %.1f cores, peak %.1f GB)", u.cores, u.gb, u.avgCores, u.peakGB))
+            }
+            for p in ProcTable.collapsed(snap.inside[j.id] ?? []) { out.append("      └ \(p.displayName) pid \(p.pid)  \(duration(p.elapsed))") }
+        }
+        out.append("Waiting:" + (st.waiting.isEmpty ? " none" : ""))
+        for (i, j) in st.waiting.enumerated() {
+            out.append("  #\(j.id) \(j.label) (\(j.project))  waiting \(since(j.created))" + (j.xcode.map { "  \($0.short)" } ?? "")
+                + (j.solo ? "  solo" : ""))
+            let why = i == 0 ? snap.headBlocker : nil
+            if let why { out.append("      why: \(why.text)") }
+            if let d = j.decision, why?.kind != "held" { out.append("      \(d.text)") }
+        }
+        if !snap.foreign.isEmpty {
+            out.append("Running outside xq:")
+            for p in ProcTable.collapsed(snap.foreign) { out.append("  \(p.displayName) pid \(p.pid)  \(duration(p.elapsed))  \(p.args)") }
+        }
+        let sims = snap.notableSims
+        if !sims.isEmpty {
+            out.append("Simulators:")
+            for s in sims { out.append("  " + simLine(s, in: snap)) }
+        }
+        let recent = st.history.suffix(history).reversed()
+        if !recent.isEmpty {
+            out.append("Recent:")
+            for d in recent {
+                let took = d.started.map { duration(Int(d.ended.timeIntervalSince($0))) } ?? "-"
+                out.append("  #\(d.id) \(d.label) (\(d.project))  \(status(d.status))  \(took)")
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    /// One line of xq history
+    public static func historyLine(_ d: Done) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "M/d HH:mm"
+        let took = d.started.map { duration(Int(d.ended.timeIntervalSince($0))) } ?? "-"
+        let used = d.avgCores.map { c in String(format: "  avg %.1f cores, peak %.1f GB", c, d.peakGB ?? 0) } ?? ""
+        let policy = d.policy.map { "  policy \($0)" } ?? ""
+        return "#\(d.id)  \(f.string(from: d.ended))  \(status(d.status))  \(took)  \(d.label) (\(d.project))"
+            + (d.xcode.map { "  \($0)" } ?? "") + used + policy
+    }
+}

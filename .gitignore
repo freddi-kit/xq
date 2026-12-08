@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+.DS_Store
+/*.png
+CLAUDE.md
+.claude/
+CLAUDE.local.md
+.vscode/

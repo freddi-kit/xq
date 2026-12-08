@@ -1,0 +1,299 @@
+import Foundation
+import os
+
+/// Queue rules (looks only at the state and the process list, so tests can pass fakes)
+public enum Scheduler {
+    /// Why a job is waiting
+    public enum Blocker: Equatable, Sendable {
+        /// Another job is waiting ahead
+        case ahead(Job)
+        /// All slots are taken (running jobs, xcodebuild etc. outside xq, number of slots)
+        case full([Job], [Proc], Int)
+        /// A solo job is involved (that job, or whatever is ahead of a job that wants to run alone)
+        case solo(Job)
+        /// A job for the same project (same DerivedData) is running
+        case sameProject(Job)
+        /// An xcodebuild using the same DerivedData is running outside xq
+        case sameProjectForeign(Proc)
+        /// Waiting for the last started job to ramp up before admitting another (seconds left)
+        case ramp(Int)
+        /// The machine has no room
+        case resources(String)
+        /// The simulator is lent to someone else
+        case simLeased(Lease)
+        /// The custom policy decided to wait
+        case policy(String)
+        /// A hold keeps the job waiting (job id, the hold)
+        case held(Int, Job.Decision)
+        /// The agent policy: waiting for an agent or a person to admit the job (job id, seconds until the built-in
+        /// rule decides instead, if agentTimeoutSeconds is set)
+        case awaitingAgent(Int, Int?)
+
+        public var text: String {
+            switch self {
+            case .ahead(let j): "#\(j.id) \(j.label) (\(j.project)) is waiting ahead"
+            case .full(let js, let ps, let n):
+                ((js.map { "#\($0.id) \($0.label) (\($0.project))" } + ProcTable.collapsed(ps).map { "\($0.displayName) pid \($0.pid) outside xq" })
+                    .joined(separator: ", ")) + " running (slots: \(n))"
+            case .solo(let j): "#\(j.id) \(j.label) runs alone"
+            case .sameProject(let j): "#\(j.id) \(j.label) for the same project is running"
+            case .sameProjectForeign(let p): "\(p.displayName) pid \(p.pid) with the same DerivedData is running outside xq"
+            case .ramp(let s): "watching the job that just started ramp up (\(s)s left)"
+            case .resources(let why): why
+            case .simLeased(let l): "simulator \(l.name) is lent to \(l.label)"
+            case .policy(let why): why
+            case .held(let id, let d): "\(d.text) (until xq admit \(id) or xq release \(id))"
+            case .awaitingAgent(let id, let left):
+                "waiting for an agent to admit it (xq admit \(id), or the MCP tool admit)"
+                    + (left.map { ", or the built-in rule decides in \($0)s" } ?? "")
+            }
+        }
+
+        /// A short name for the kind of reason (for the MCP tools)
+        public var kind: String {
+            switch self {
+            case .ahead: "ahead"
+            case .full: "full"
+            case .solo: "solo"
+            case .sameProject: "sameProject"
+            case .sameProjectForeign: "sameProjectForeign"
+            case .ramp: "ramp"
+            case .resources: "resources"
+            case .simLeased: "simLeased"
+            case .policy: "policy"
+            case .held: "held"
+            case .awaitingAgent: "awaitingAgent"
+            }
+        }
+
+        /// Whether the job waits only for room beyond slots, which an admit would skip (not for queue order,
+        /// DerivedData, a simulator, --solo or a hold). A solo job that waits for others to finish is not
+        public func waitsForRoom(_ job: Job) -> Bool {
+            switch self {
+            case .full: !job.solo
+            case .ramp, .resources, .policy, .awaitingAgent: true
+            default: false
+            }
+        }
+    }
+
+    /// The xq run processes of running jobs (their descendants are inside xq)
+    public static func managedRoots(_ s: State) -> [Int32] { s.running.map(\.wrapperPid) }
+
+    /// Cleanup: removes jobs whose xq run has died, and leases that have expired or whose job is gone. Returns the removed jobs.
+    /// Jobs and leases added between taking the process table and taking the lock are kept even if missing from the table (under high load
+    /// ps can take several seconds, and jobs added meanwhile used to disappear). If the table is empty (ps failed), nothing is considered dead
+    @discardableResult
+    public static func tidy(_ s: inout State, procs: ProcTable, now: Date = Date()) -> [Job] {
+        let known = !procs.procs.isEmpty
+        let gone = { (pid: Int32, since: Date) in known && since <= procs.taken && procs.dead(pid) }
+        let dead = s.jobs.filter { gone($0.wrapperPid, $0.created) }
+        let table = "\(procs.procs.count) entries, taken at \(procs.taken.formatted(.iso8601))"
+        for j in dead {
+            let what = "#\(j.id) \(j.label) (\(j.phase == .running ? "running" : "waiting"), xq run pid \(j.wrapperPid))"
+            Log.tidy.notice("removed \(what, privacy: .public): xq run is gone (table had \(table, privacy: .public))")
+            s.record(j, status: j.phase == .running ? -1 : nil, at: now)
+        }
+        s.jobs.removeAll { j in dead.contains { $0.id == j.id } }
+        let ids = Set(s.jobs.map(\.id))
+        var stale: [(Lease, String)] = []
+        s.leases.removeAll { l in
+            let why: String? = if let o = l.ownerPid, gone(o, l.since) { "owner pid \(o) is gone" }
+                else if let j = l.jobId { ids.contains(j) ? nil : "job #\(j) is gone" }
+                else if let u = l.until, u < now { "it expired at \(u.formatted(.iso8601))" }
+                else { nil }
+            if let why { stale.append((l, why)) }
+            return why != nil
+        }
+        for (l, why) in stale {
+            let what = "\(l.name) (\(l.udid)) lent to \(l.label)"
+            Log.tidy.notice("removed the lease of \(what, privacy: .public): \(why, privacy: .public)")
+        }
+        return dead
+    }
+
+    /// Why job id cannot start now (nil means it may start).
+    /// Up to slots jobs always run. Beyond that, up to maxSlots, one more is admitted only when the machine has room.
+    /// Always enforced: queue order, --solo, the same DerivedData, simulator leases, and a hold. An admit skips the room
+    /// check only (the policy, maxSlots, ramp-up and the machine). The agent policy waits for an admit beyond slots,
+    /// or for agentTimeoutSeconds, after which the built-in rule (cores) decides
+    public static func blocker(for id: Int, state s: State, procs: ProcTable, config: Config,
+                               resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
+                               now: Date = Date()) -> Blocker? {
+        guard let job = s.jobs.first(where: { $0.id == id }) else { return nil }
+        // First come, first served (nobody overtakes a job waiting for a simulator either)
+        if let first = s.waiting.first, first.id != id { return .ahead(first) }
+        // A hold keeps the job (and those behind it) waiting until it is admitted or released
+        if let d = job.decision, d.kind == .hold { return .held(id, d) }
+        let running = s.running
+        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: s.jobs.map(\.wrapperPid))
+        // Outside xq, a script and the xcodebuild inside it count as one
+        let foreignRoots = procs.roots(of: foreign)
+        if let j = running.first(where: \.solo) { return .solo(j) }
+        let occupied = running.count + foreignRoots.count
+        let cap = max(1, config.slots)
+        if job.solo, occupied > 0 { return .full(running, foreign, cap) }
+        if let j = running.first(where: { $0.clashes(with: job) }) { return .sameProject(j) }
+        if let p = foreign.first(where: {
+            $0.derivedDataPath.map { ($0 as NSString).standardizingPath } == job.projectKey
+                && !($0.readsProductsOnly && job.readsProductsOnly)
+        }) {
+            return .sameProjectForeign(p)
+        }
+        if occupied >= cap, !job.admitted, let b = roomBlocker(job, state: s, procs: procs, config: config, resources: resources,
+                                                               policy: policy, running: running, foreign: foreign,
+                                                               foreignRoots: foreignRoots, now: now) {
+            return b
+        }
+        for u in job.sims {
+            if let l = s.leases.first(where: { $0.udid == u && $0.jobId != id }) { return .simLeased(l) }
+        }
+        return nil
+    }
+
+    /// Beyond slots: whether the policy (or the built-in rule) says there is room for this job
+    static func roomBlocker(_ job: Job, state s: State, procs: ProcTable, config: Config, resources: () -> Resources,
+                            policy: Policy.Decision?, running: [Job], foreign: [Proc], foreignRoots: [Proc], now: Date) -> Blocker? {
+        // Custom policy: the script decides anything beyond slots
+        if let p = policy { return p.allow ? nil : .policy(p.reason) }
+        let occupied = running.count + foreignRoots.count
+        if Policy.byAgent(config) {
+            let timeout = config.agentTimeoutSeconds
+            let waited = now.timeIntervalSince(job.agentWaitSince ?? now)
+            if timeout <= 0 { return .awaitingAgent(job.id, nil) }
+            if waited < timeout { return .awaitingAgent(job.id, Int((timeout - waited).rounded(.up))) }
+            // No decision in time: the built-in rule (cores) decides
+        }
+        let machine = resources()
+        let top = Planner.capacity(config: config, resources: machine, history: s.history).slots
+        if occupied >= top { return .full(running, foreign, top) }
+        // Extra slots: once the last started job has ramped up, decide by looking at the machine
+        let youngest = (running.compactMap { $0.started.map { now.timeIntervalSince($0) } } + foreignRoots.map { Double($0.elapsed) }).min()
+        if let y = youngest, y < config.rampSeconds { return .ramp(Int((config.rampSeconds - y).rounded(.up))) }
+        let e = Planner.estimate(for: job, history: s.history, config: config, resources: machine)
+        let own = config.discountOwnJobs ? ownCores(state: s, procs: procs) : 0
+        let builds = Planner.buildsOnly(config) ? buildCores(state: s, procs: procs, foreignRoots: foreignRoots) : 0
+        if let why = Planner.shortage(e, config: config, resources: machine, ownCores: own, buildCores: builds) { return .resources(why) }
+        return nil
+    }
+
+    /// What the built-in rule alone says about a job (nil job: an ordinary job to come): cores or sims, with the
+    /// always-enforced rules, but without the job's admit or hold. Under the agent policy, the cores rule.
+    /// This is ctx.builtin of a policy script
+    public static func builtinRule(for job: Job?, state s: State, procs: ProcTable, config: Config, resources r: Resources,
+                                   now: Date = Date()) -> Blocker? {
+        var c = config
+        if Policy.byAgent(c) { c.policy = nil }
+        guard let job else {
+            let e = Planner.estimate(for: nil, history: s.history, config: c, resources: r)
+            return Planner.shortage(e, config: c, resources: r).map(Blocker.resources)
+        }
+        var plain = s
+        if let i = plain.jobs.firstIndex(where: { $0.id == job.id }) { plain.jobs[i].decision = nil }
+        return blocker(for: job.id, state: plain, procs: procs, config: c, resources: { r }, now: now)
+    }
+
+    /// After a blocker was found under the lock: the first time a job waits for an agent, remember when, so that
+    /// agentTimeoutSeconds counts from then
+    public static func note(_ blocker: Blocker?, for id: Int, in s: inout State, now: Date = Date()) {
+        guard case .awaitingAgent? = blocker, let i = s.jobs.firstIndex(where: { $0.id == id }),
+              s.jobs[i].agentWaitSince == nil else { return }
+        s.jobs[i].agentWaitSince = now
+    }
+
+    /// Start: mark the job running and lend it its simulators
+    public static func start(_ id: Int, in s: inout State, sims: [Sim], now: Date = Date()) {
+        guard let i = s.jobs.firstIndex(where: { $0.id == id }) else { return }
+        s.jobs[i].phase = .running
+        s.jobs[i].started = now
+        let job = s.jobs[i]
+        for u in job.sims where !s.leases.contains(where: { $0.udid == u }) {
+            let name = sims.first { $0.udid == u }?.name ?? u
+            s.leases.append(Lease(udid: u, name: name, label: "#\(job.id) \(job.label)", jobId: job.id, since: now))
+            Log.sims.notice("lent \(name, privacy: .public) (\(u, privacy: .public)) to #\(job.id, privacy: .public) \(job.label, privacy: .public)")
+        }
+    }
+
+    /// Finished: remove the job and its leases, and record it in history
+    public static func finish(_ id: Int, status: Int32?, in s: inout State, now: Date = Date()) {
+        guard let j = s.jobs.first(where: { $0.id == id }) else { return }
+        s.record(j, status: status, at: now)
+        s.jobs.removeAll { $0.id == id }
+        let returned = s.leases.filter { $0.jobId == id }
+        s.leases.removeAll { $0.jobId == id }
+        let what = "#\(j.id) \(j.label) (\(j.project))"
+        if let started = j.started {
+            let result = Format.status(status), took = Format.duration(Int(now.timeIntervalSince(started)))
+            Log.queue.notice("finished \(what, privacy: .public): \(result, privacy: .public) after \(took, privacy: .public)")
+        } else {
+            let waited = Format.duration(Int(now.timeIntervalSince(j.created)))
+            Log.queue.notice("withdrew \(what, privacy: .public) after waiting \(waited, privacy: .public)")
+        }
+        for l in returned {
+            Log.sims.notice("returned \(l.name, privacy: .public) (\(l.udid, privacy: .public)) from #\(j.id, privacy: .public)")
+        }
+    }
+
+    /// Cores currently used by builds and simulators (xq jobs, watched processes outside xq, booted simulators)
+    public static func buildCores(state s: State, procs: ProcTable, foreignRoots: [Proc]) -> Double {
+        procs.buildCores(roots: s.running.map(\.wrapperPid) + foreignRoots.map(\.pid))
+    }
+
+    /// Cores currently used by jobs running inside xq (descendants and processes inside borrowed simulators)
+    public static func ownCores(state s: State, procs: ProcTable) -> Double {
+        s.running.reduce(0) { sum, j in
+            sum + procs.usage(of: j.wrapperPid, sims: simsInUse(by: j.id, wrapperPid: j.wrapperPid, state: s, procs: procs),
+                              footprint: { _ in nil }).cores
+        }
+    }
+
+    /// Simulators used by a job: the job's leases (xq run --sim), plus those borrowed with sim take --owner
+    /// by the script that started the job (an ancestor of xq run)
+    public static func simsInUse(by id: Int, wrapperPid: Int32, state s: State, procs: ProcTable) -> [String] {
+        let up = Set(procs.ancestors(of: wrapperPid))
+        var out: [String] = []
+        for l in s.leases where l.jobId == id || l.ownerPid.map(up.contains) == true {
+            if !out.contains(l.udid) { out.append(l.udid) }
+        }
+        return out
+    }
+
+    /// Simulators that may be shut down: booted, not leased, not planned for any job (waiting ones included),
+    /// not used by any process (ProcTable.simUsers), and with no installed app running inside (ProcTable.simApps). Those in keepBooted are excluded.
+    /// Returns those that have stayed this way for config.idleShutdownMinutes (the caller shuts them down). Advances s.simIdleSince
+    public static func idleSims(_ s: inout State, sims: [Sim], procs: ProcTable, config: Config, now: Date = Date()) -> [Sim] {
+        guard config.idleShutdownMinutes > 0 else {
+            s.simIdleSince = [:]
+            return []
+        }
+        let booted = sims.filter(\.booted).map(\.udid)
+        let users = procs.simUsers(booted)
+        let apps = procs.simApps(booted)
+        var out: [Sim] = []
+        var next: [String: Date] = [:]
+        for sim in sims where sim.booted {
+            let busy = s.leases.contains { $0.udid == sim.udid } || s.jobs.contains { $0.sims.contains(sim.udid) }
+                || users[sim.udid] != nil || apps[sim.udid] != nil || config.keepBooted.contains { $0.caseInsensitiveCompare(sim.udid) == .orderedSame }
+            if busy { continue }
+            let since = s.simIdleSince[sim.udid] ?? now
+            if now.timeIntervalSince(since) >= Double(config.idleShutdownMinutes) * 60 {
+                out.append(sim)
+            } else {
+                next[sim.udid] = since
+            }
+        }
+        s.simIdleSince = next
+        return out
+    }
+
+    /// Why a simulator cannot be lent (nil means it can)
+    public static func simBlocker(_ udid: String, state s: State, procs: ProcTable, config: Config, sims: [Sim]) -> String? {
+        if config.neverUse.contains(where: { $0.caseInsensitiveCompare(udid) == .orderedSame }) {
+            return "this simulator is never used (neverUse in config.json)"
+        }
+        if let l = s.leases.first(where: { $0.udid == udid }) { return "lent to \(l.label)" }
+        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: s.jobs.map(\.wrapperPid))
+        if let p = Sims.usedBy(foreign, sims: sims)[udid] { return "in use by \(p.displayName) pid \(p.pid) outside xq" }
+        return nil
+    }
+}
