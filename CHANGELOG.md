@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-09
+
 ### Added
 - `exclusiveDerivedData` setting (default `true`, as in 0.1.0). Set it to `false` to let test jobs share a
   DerivedData folder with each other: `xcodebuild` runs whose only actions are `test` and `test-without-building`,
