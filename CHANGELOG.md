@@ -5,6 +5,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `xq run --help` and `xq run -h` show the help instead of queueing a job named `--help`, and an unknown option
+  before the command (a typo such as `--lable`) is an error instead of the command. After `--`, options still go to
+  the command.
+
 ## [0.1.1] - 2026-12-09
 
 ### Added
