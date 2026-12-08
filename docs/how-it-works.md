@@ -59,6 +59,8 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
 - **Same DerivedData**: two jobs with the same `-derivedDataPath` (or, without one, started in the same folder)
   never overlap. The exception is two `xcodebuild test-without-building` runs, which only read the build products.
   xq also waits for an `xcodebuild` outside xq that uses the same `-derivedDataPath`.
+  With `exclusiveDerivedData: false`, test jobs may share it with each other too, and only builds get it to
+  themselves (see [Configuration](configuration.md#queue)).
 
 ## Simulators
 

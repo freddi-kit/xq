@@ -125,18 +125,28 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
 
     /// Identifies the project (the -derivedDataPath if given, otherwise the folder it was started in).
     /// Jobs with the same key do not run at the same time (they would fight over DerivedData),
-    /// except when both only run tests that are already built (see XcodeAction.readsProductsOnly)
+    /// except when both only read build products (test-without-building), or, with exclusiveDerivedData off, both are
+    /// tests (see isTest)
     public var projectKey: String {
         if let i = argv.firstIndex(of: "-derivedDataPath"), i + 1 < argv.count { return (argv[i + 1] as NSString).standardizingPath }
         return (cwd as NSString).standardizingPath
     }
 
+    /// Runs tests: xcodebuild with only test actions, or another command (a UI test script and the like) that borrows
+    /// a simulator. Tests may share a DerivedData with each other
+    public var isTest: Bool {
+        XcodeAction.isXcodebuild(argv) ? XcodeAction.testsOnly(argv) : !sims.isEmpty
+    }
+
     /// Only runs tests that are already built (xcodebuild test-without-building), so it does not write the build products
     public var readsProductsOnly: Bool { XcodeAction.readsProductsOnly(argv) }
 
-    /// Must not run at the same time as other (same DerivedData, and at least one of them builds)
-    public func clashes(with other: Job) -> Bool {
-        projectKey == other.projectKey && !(readsProductsOnly && other.readsProductsOnly)
+    /// Must not run at the same time as other: the same DerivedData, unless both only read build products, or
+    /// (exclusiveDerivedData off) both are tests
+    public func clashes(with other: Job, exclusiveDerivedData: Bool = true) -> Bool {
+        guard projectKey == other.projectKey else { return false }
+        return !XcodeAction.mayShare(readsProductsOnly, isTest, other.readsProductsOnly, other.isTest,
+                                     exclusive: exclusiveDerivedData)
     }
 
     /// Project name (last component of the folder)
@@ -290,6 +300,10 @@ public struct Config: Codable, Equatable, Sendable {
     /// For the agent policy: after this many seconds without an admit or a hold, the built-in rule (cores) decides.
     /// 0 waits for an agent forever
     public var agentTimeoutSeconds = 0.0
+    /// A DerivedData folder is used by one job at a time, except test-without-building jobs, which may share it.
+    /// Off: tests (xcodebuild test, test-without-building, and other commands run with --sim) may share it too,
+    /// at the risk of two tests that build first colliding on the build database
+    public var exclusiveDerivedData = true
 
     public init() {}
 
@@ -316,6 +330,7 @@ public struct Config: Codable, Equatable, Sendable {
         cpuScope = try c.decodeIfPresent(String.self, forKey: .cpuScope) ?? d.cpuScope
         policy = try c.decodeIfPresent(String.self, forKey: .policy)
         agentTimeoutSeconds = max(0, try c.decodeIfPresent(Double.self, forKey: .agentTimeoutSeconds) ?? d.agentTimeoutSeconds)
+        exclusiveDerivedData = try c.decodeIfPresent(Bool.self, forKey: .exclusiveDerivedData) ?? d.exclusiveDerivedData
     }
 }
 
@@ -328,11 +343,30 @@ public enum XcodeAction {
     /// Every xcodebuild action
     public static let all: Set<String> = writing.union(["test-without-building"])
 
-    /// True when the command is xcodebuild test-without-building and nothing that builds.
-    /// Any of the building words anywhere (even as a scheme name) counts as building, which errs on the safe side
-    public static func readsProductsOnly(_ argv: [String]) -> Bool {
-        guard let x = argv.firstIndex(where: { ($0 as NSString).lastPathComponent == "xcodebuild" }) else { return false }
+    /// True when the command runs xcodebuild directly (xcrun and env may come first)
+    public static func isXcodebuild(_ argv: [String]) -> Bool { argv.contains(where: isXcodebuild) }
+
+    static func isXcodebuild(_ word: String) -> Bool { (word as NSString).lastPathComponent == "xcodebuild" }
+
+    /// Actions that run tests
+    static let testing: Set<String> = ["test", "test-without-building"]
+
+    /// True when the command is xcodebuild with test or test-without-building and no other action.
+    /// Any other action word anywhere (even as a scheme name) counts as building, which errs on the safe side
+    public static func testsOnly(_ argv: [String]) -> Bool {
+        guard let x = argv.firstIndex(where: isXcodebuild) else { return false }
         let rest = argv[(x + 1)...]
-        return rest.contains("test-without-building") && !rest.contains(where: writing.contains)
+        return rest.contains(where: testing.contains) && !rest.contains(where: all.subtracting(testing).contains)
+    }
+
+    /// True when the command is xcodebuild test-without-building and nothing that builds
+    public static func readsProductsOnly(_ argv: [String]) -> Bool {
+        testsOnly(argv) && !argv.contains("test")
+    }
+
+    /// Whether two jobs may use one DerivedData at the same time. Jobs that only read build products always may.
+    /// Other tests may only when exclusiveDerivedData is off (two tests that build at once can collide on the build database)
+    static func mayShare(_ aReads: Bool, _ aTest: Bool, _ bReads: Bool, _ bTest: Bool, exclusive: Bool) -> Bool {
+        (aReads && bReads) || (!exclusive && aTest && bTest)
     }
 }

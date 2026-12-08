@@ -49,6 +49,9 @@ public struct Proc: Equatable, Sendable {
         return t[i + 1]
     }
 
+    /// xcodebuild that only runs tests (see XcodeAction.testsOnly)
+    public var isTest: Bool { XcodeAction.testsOnly(args.split(separator: " ").map(String.init)) }
+
     /// Only runs tests that are already built (see XcodeAction.readsProductsOnly)
     public var readsProductsOnly: Bool { XcodeAction.readsProductsOnly(args.split(separator: " ").map(String.init)) }
 
