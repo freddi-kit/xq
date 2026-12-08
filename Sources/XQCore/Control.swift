@@ -64,9 +64,7 @@ public enum Control {
     /// (a waiting xq run withdraws the job and exits)
     @discardableResult
     public static func cancel(_ id: Int, by: String) throws -> Job {
-        guard let job = Store.readState().jobs.first(where: { $0.id == id }) else {
-            throw XQError.usage("#\(id) does not exist (see xq status)")
-        }
+        let job = try ownedJob(id)
         guard Darwin.kill(job.wrapperPid, SIGTERM) == 0 else {
             throw XQError.io("cannot signal xq run pid \(job.wrapperPid) of #\(id): \(String(cString: strerror(errno)))")
         }
@@ -75,6 +73,33 @@ public enum Control {
             sent SIGTERM to xq run pid \(job.wrapperPid, privacy: .public)
             """)
         return job
+    }
+
+    /// The job, once its xq run is known to be alive: the pid exists and started before the job was queued. A pid
+    /// that a newer process took over after xq run ended started later, and gets no signal. A job whose xq run is
+    /// gone is removed from the queue instead (as tidy would), and the error says so
+    public static func ownedJob(_ id: Int, now: Date = Date()) throws -> Job {
+        guard let job = Store.readState().jobs.first(where: { $0.id == id }) else {
+            throw XQError.usage("#\(id) does not exist (see xq status)")
+        }
+        if let started = ProcTable.startTime(of: job.wrapperPid), runsJob(job, started: started) { return job }
+        let why = ProcTable.startTime(of: job.wrapperPid) == nil ? "is gone" : "is gone and its pid now belongs to another process"
+        try Store.update { s in
+            guard let j = s.jobs.first(where: { $0.id == id }) else { return }
+            s.record(j, status: j.phase == .running ? -1 : nil, at: now)
+            s.jobs.removeAll { $0.id == id }
+            s.leases.removeAll { $0.jobId == id }
+        }
+        Log.tidy.notice("""
+            removed #\(id, privacy: .public) \(job.label, privacy: .public): xq run pid \(job.wrapperPid, privacy: .public) \
+            \(why, privacy: .public), so nothing was signalled
+            """)
+        throw XQError.usage("#\(id) \(job.label): its xq run (pid \(job.wrapperPid)) \(why). Nothing was signalled; the job was removed from the queue.")
+    }
+
+    /// Whether a process that started at this time can be the job's xq run (which queued the job after it started)
+    static func runsJob(_ job: Job, started: Date) -> Bool {
+        started <= job.created.addingTimeInterval(1)
     }
 
     /// check runs under the state lock before the decision is written, and may refuse it by throwing

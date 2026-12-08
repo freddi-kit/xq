@@ -5,6 +5,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `xq cancel` (and the menu's Stop and the MCP tool `cancel`) checks that the job's `xq run` is still alive before
+  it sends a signal. If that process is gone, or its pid now belongs to a newer process, nothing is signalled and the
+  job is removed from the queue. `xq cancel --kill` checks the same before it kills anything.
+
 ## [0.1.2] - 2026-12-09
 
 ### Added

@@ -328,6 +328,46 @@ import Testing
         }
     }
 
+    /// cancel never signals a pid that no longer runs the job's xq run (gone, or taken over by a newer process)
+    @Test func cancelLeavesAReusedPidAlone() async throws {
+        let home = try scratch()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let newer = Process()
+        newer.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        newer.arguments = ["30"]
+        try newer.run()
+        defer { if newer.isRunning { newer.terminate() } }
+        let ended = Process()
+        ended.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try ended.run()
+        ended.waitUntilExit()
+
+        #expect(ProcTable.startTime(of: getpid()).map { $0 <= Date() } == true)
+        #expect(ProcTable.startTime(of: ended.processIdentifier) == nil)
+        try await Store.$home.withValue(home) {
+            let tenMinutesAgo = Date(timeIntervalSinceNow: -600)
+            try Store.update { s in
+                // Queued ten minutes ago: a process that started just now cannot be its xq run
+                var reused = Job(id: 1, label: "reused", cwd: "/w/a", argv: ["sleep"], wrapperPid: newer.processIdentifier, sims: ["S1"],
+                                 created: tenMinutesAgo)
+                reused.phase = .running
+                s.jobs.append(reused)
+                s.leases.append(Lease(udid: "S1", name: "iPhone 17e", label: "reused", jobId: 1))
+                s.jobs.append(Job(id: 2, label: "ended", cwd: "/w/b", argv: ["true"], wrapperPid: ended.processIdentifier, sims: [],
+                                  created: tenMinutesAgo))
+            }
+            let r = await XQMCP.call("cancel", ["job": 1])
+            #expect(r.isError == true && text(r).contains("belongs to another process") && text(r).contains("Nothing was signalled"),
+                    "\(text(r))")
+            #expect(newer.isRunning, "the newer process got no signal")
+            #expect(Store.readState().jobs.map(\.id) == [2] && Store.readState().leases.isEmpty)
+            #expect(Store.readState().history.last?.id == 1)
+
+            #expect(throws: XQError.self) { try Control.cancel(2, by: "test") }
+            #expect(Store.readState().jobs.isEmpty)
+        }
+    }
+
     @Test func cancelSignalsTheXqRun() async throws {
         let home = try scratch()
         defer { try? FileManager.default.removeItem(at: home) }
