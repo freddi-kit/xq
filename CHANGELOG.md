@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-09
+
 ### Added
 - The MCP tool `status` shows the version of the `xq mcp` server. A server that started before xq was reinstalled
   (it runs for a whole agent session) says so in every answer and asks to be restarted, since it may still answer
