@@ -2,6 +2,10 @@
 
 **A build queue and simulator lender for one Mac shared by many projects, terminals and coding agents.**
 
+> [!CAUTION]
+> **xq is experimental.** It is provided "as is", without warranty of any kind. Use it at your own risk: the authors
+> take no responsibility for any damage or loss that comes from using it.
+
 When several projects, scripts or AI coding sessions run `xcodebuild` on the same Mac at once, they fight over CPU,
 memory, DerivedData and simulators: UI tests time out, builds crawl, and two runs boot the same simulator. xq puts
 them in line. It runs heavy commands one after another, or several side by side when the machine has room. It lends
