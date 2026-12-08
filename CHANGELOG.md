@@ -5,6 +5,10 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- An admit (`xq admit`, the MCP tool `admit`, the menu) is refused while one of the job's simulators is lent to
+  someone else, instead of being recorded while the job keeps waiting. The menu hides Admit for such a job.
+
 ## [0.1.1] - 2026-12-09
 
 ### Added

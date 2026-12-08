@@ -81,7 +81,8 @@ public enum XQMCP {
             Let a waiting job start without the room check: the policy, maxSlots, the ramp-up pause and the CPU and \
             memory checks are skipped for this job. Queue order still applies (use front as well to move it ahead), \
             and xq still never overlaps jobs that write the same DerivedData, never lends a simulator twice, and \
-            keeps --solo jobs alone. Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
+            keeps --solo jobs alone. Refused while one of the job's simulators is lent to someone else (admit it \
+            once the simulator is free). Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
             to start. Undo with release.
             """,
              inputSchema: schema(["job": job, "reason": ["type": "string", "description": "Why (shown in xq status)."]],
@@ -189,7 +190,7 @@ public enum XQMCP {
         case "admit":
             let job = try Control.admit(try a.job(), reason: a.string("reason"), by: by)
             return steered(job, "admitted #\(job.id) \(job.label). It starts when its turn in the queue comes, without the room check "
-                           + "(it still waits for the same DerivedData, its simulators and --solo).")
+                           + "(it still waits for the same DerivedData and --solo).")
         case "hold":
             guard let reason = a.string("reason") else { throw ToolError("give a reason for the hold") }
             let job = try Control.hold(try a.job(), reason: reason, by: by)
