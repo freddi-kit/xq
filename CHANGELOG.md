@@ -10,6 +10,15 @@ All notable changes to this project are listed here. The format follows
   (it runs for a whole agent session) says so in every answer and asks to be restarted, since it may still answer
   with the old rules.
 
+### Changed
+- An admit (`xq admit`, the MCP tool `admit`, the menu) is refused while one of the job's simulators is lent to
+  someone else, instead of being recorded while the job keeps waiting. The menu hides Admit for such a job.
+
+### Fixed
+- `xq run --help` and `xq run -h` show the help instead of queueing a job named `--help`, and an unknown option
+  before the command (a typo such as `--lable`) is an error instead of the command. After `--`, options still go to
+  the command.
+
 ## [0.1.1] - 2026-12-09
 
 ### Added
