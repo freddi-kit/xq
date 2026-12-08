@@ -32,7 +32,8 @@ each simulator to one job at a time and shuts down the ones nobody uses.
 - **Simulator leases.** `xq run --sim "iPhone 17e"` or `xq sim take` lends a simulator to one job at a time and boots it
   if needed. Simulators nobody has borrowed shut down after a few minutes.
 - **Project-aware.** Jobs that would write the same DerivedData never overlap. Already-built tests
-  (`test-without-building`) can share it.
+  (`test-without-building`) can share it. With `exclusiveDerivedData: false`, other test jobs can share it too (see
+  [Configuration](docs/configuration.md#queue)).
 - **Picks the Xcode.** It uses `--xcode`, `XQ_XCODE`, `DEVELOPER_DIR`, `xcode-select` or the newest installed Xcode,
   and passes it on as `DEVELOPER_DIR`.
 - **Settings per project.** Commit a `.xq/` folder with your project to share its config and policy scripts with
@@ -178,7 +179,8 @@ The agent acts for everyone on the Mac: it can stop other people's jobs and chan
 3. **Beyond that, the policy decides** whether one more fits. See [Policies](docs/policies.md). An admitted job
    (`xq admit`, or the MCP tool `admit`) skips this check.
 4. **Always enforced, whatever the policy says:**
-   - jobs that write the same DerivedData never overlap;
+   - jobs that write the same DerivedData never overlap (see `exclusiveDerivedData` in
+     [Configuration](docs/configuration.md#queue));
    - a simulator is lent to one job at a time;
    - a `--solo` job runs alone;
    - a held job (`xq hold`) waits until it is admitted or released.

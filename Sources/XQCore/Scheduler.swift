@@ -133,10 +133,11 @@ public enum Scheduler {
         let occupied = running.count + foreignRoots.count
         let cap = max(1, config.slots)
         if job.solo, occupied > 0 { return .full(running, foreign, cap) }
-        if let j = running.first(where: { $0.clashes(with: job) }) { return .sameProject(j) }
+        let exclusive = config.exclusiveDerivedData
+        if let j = running.first(where: { $0.clashes(with: job, exclusiveDerivedData: exclusive) }) { return .sameProject(j) }
         if let p = foreign.first(where: {
             $0.derivedDataPath.map { ($0 as NSString).standardizingPath } == job.projectKey
-                && !($0.readsProductsOnly && job.readsProductsOnly)
+                && !XcodeAction.mayShare($0.readsProductsOnly, $0.isTest, job.readsProductsOnly, job.isTest, exclusive: exclusive)
         }) {
             return .sameProjectForeign(p)
         }

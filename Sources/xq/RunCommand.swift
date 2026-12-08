@@ -10,7 +10,8 @@ struct RunCommand: AsyncParsableCommand {
         discussion: """
             Also waits while xcodebuild runs outside xq. Jobs up to `slots` always run; beyond that, the policy \
             decides whether one more fits (xq policy). Jobs that write the same DerivedData (same -derivedDataPath, \
-            or the same folder) never run at the same time; two `xcodebuild test-without-building` jobs may.
+            or the same folder) never run at the same time; two `xcodebuild test-without-building` jobs may. With \
+            exclusiveDerivedData set to false in the config, tests (jobs with --sim, `xcodebuild test`) may share one too.
 
             The command gets DEVELOPER_DIR (the chosen Xcode), XQ_JOB_ID, XQ_SIM_UDID and XQ_SIM_UDIDS. \
             An `xq run` inside another job's command runs right away, so it is safe to use inside scripts.

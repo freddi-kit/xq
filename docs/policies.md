@@ -6,7 +6,8 @@ running. Up to `slots`, jobs always start.
 Some rules always hold, whatever the policy says:
 
 - jobs start in queue order;
-- jobs that write the same DerivedData never overlap (two `test-without-building` jobs may);
+- jobs that write the same DerivedData never overlap (two `test-without-building` jobs may, and with
+  [`exclusiveDerivedData: false`](configuration.md#queue) other test jobs may too);
 - a simulator is lent to one job at a time;
 - a `--solo` job runs alone;
 - a held job waits until it is admitted or released (see [Admit and hold](#admit-and-hold)).

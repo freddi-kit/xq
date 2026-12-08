@@ -85,8 +85,8 @@ import Testing
         #expect(p.pid == 5)
     }
 
-    /// Tests that are already built can run side by side on one DerivedData (only a build needs it to itself)
-    @Test func builtTestsShareDerivedData() {
+    /// Tests can run side by side on one DerivedData (only a build needs it to itself)
+    @Test func testsShareDerivedData() {
         let now = Date()
         func xb(_ id: Int, _ action: String) -> Job {
             Job(id: id, label: "\(id)", cwd: "/w/widgets", argv: ["xcodebuild", "-derivedDataPath", "/dd/u", action], wrapperPid: Int32(100 + id), sims: [])
@@ -98,14 +98,46 @@ import Testing
         var c = config
         c.policy = "eager"
         let yes = Policy.Decision(allow: true, reason: "")
-        #expect(Scheduler.blocker(for: 2, state: s, procs: procs, config: c, resources: { Self.roomy }, policy: yes, now: now) == nil)
+        func blocker(_ s: State) -> Scheduler.Blocker? {
+            Scheduler.blocker(for: 2, state: s, procs: procs, config: c, resources: { Self.roomy }, policy: yes, now: now)
+        }
+        #expect(blocker(s) == nil)
+        #expect(Config().exclusiveDerivedData)
+        #expect(try! JSONDecoder().decode(Config.self, from: Data(#"{"exclusiveDerivedData": false}"#.utf8)).exclusiveDerivedData == false)
+        // By default (exclusiveDerivedData) other tests wait, since they may build
+        s.jobs[1] = xb(2, "test")
+        #expect(blocker(s) == .sameProject(s.jobs[0]))
+        // With it off, tests share
+        c.exclusiveDerivedData = false
+        s.jobs[1] = xb(2, "test")
+        #expect(blocker(s) == nil)
         // A build in the same DerivedData still waits, and so do tests while a build runs
         s.jobs[1] = xb(2, "build-for-testing")
-        #expect(Scheduler.blocker(for: 2, state: s, procs: procs, config: c, resources: { Self.roomy }, policy: yes, now: now) == .sameProject(s.jobs[0]))
-        #expect(XcodeAction.readsProductsOnly(["/X/xcodebuild", "-scheme", "S", "test-without-building", "-only-testing:T"]))
+        #expect(blocker(s) == .sameProject(s.jobs[0]))
+        // xcodebuild that builds is a build even with --sim
+        s.jobs[1] = xb(2, "build")
+        s.jobs[1].sims = ["S2"]
+        #expect(blocker(s) == .sameProject(s.jobs[0]))
+        // Scripts started in one folder: with --sim they are tests, without it builds
+        var scripts = State()
+        scripts.jobs = [Job(id: 1, label: "1", cwd: "/w/widgets", argv: ["scripts/uitest.sh", "iPhone 17e"], wrapperPid: 101, sims: ["S1"]),
+                        Job(id: 2, label: "2", cwd: "/w/widgets", argv: ["scripts/uitest.sh", "iPad"], wrapperPid: 102, sims: ["S2"])]
+        Scheduler.start(1, in: &scripts, sims: [], now: now.addingTimeInterval(-200))
+        #expect(blocker(scripts) == nil)
+        c.exclusiveDerivedData = true
+        #expect(blocker(scripts) == .sameProject(scripts.jobs[0]))
+        c.exclusiveDerivedData = false
+        scripts.jobs[1].argv = ["scripts/build.sh"]
+        scripts.jobs[1].sims = []
+        #expect(blocker(scripts) == .sameProject(scripts.jobs[0]))
+        #expect(XcodeAction.testsOnly(["/X/xcodebuild", "-scheme", "S", "test-without-building", "-only-testing:T"]))
+        #expect(XcodeAction.testsOnly(["xcodebuild", "-scheme", "S", "test"]))
+        #expect(!XcodeAction.testsOnly(["xcodebuild", "build", "test-without-building"]))
+        #expect(!XcodeAction.testsOnly(["xcodebuild", "clean", "test"]))
+        #expect(!XcodeAction.testsOnly(["zsh", "uitest.sh", "test-without-building"]))
+        #expect(XcodeAction.readsProductsOnly(["xcodebuild", "test-without-building"]))
         #expect(!XcodeAction.readsProductsOnly(["xcodebuild", "test"]))
-        #expect(!XcodeAction.readsProductsOnly(["xcodebuild", "build", "test-without-building"]))
-        #expect(!XcodeAction.readsProductsOnly(["zsh", "uitest.sh", "test-without-building"]))
+        #expect(!XcodeAction.readsProductsOnly(["xcodebuild", "test", "test-without-building"]))
     }
 
     /// Things outside xq also take a slot (a script and the xcodebuild inside it take one)
