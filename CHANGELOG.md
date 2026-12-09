@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
 - **`xq run` borrows the simulators that xcodebuild's `-destination` names**, without `--sim`: by `id=`, or by
   `name=` with `OS=` (the newest OS without it). Several `-destination` flags borrow several, the
