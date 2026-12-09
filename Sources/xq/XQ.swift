@@ -22,7 +22,7 @@ struct XQ: AsyncParsableCommand {
             RunCommand.self, TakeCommand.self, GiveCommand.self, StatusCommand.self, WaitCommand.self, CancelCommand.self, FrontCommand.self,
             AdmitCommand.self, HoldCommand.self, ReleaseCommand.self,
             SimCommand.self, HistoryCommand.self, XcodeCommand.self, ConfigCommand.self, PolicyCommand.self,
-            LogCommand.self, MCPCommand.self,
+            LogCommand.self, MCPCommand.self, GuideCommand.self,
         ]
     )
 
@@ -235,5 +235,16 @@ struct XcodeCommand: AsyncParsableCommand {
         let all = await Xcodes.installed()
         output("installed:" + (all.isEmpty ? " none" : ""))
         for x in all { output("  \(x.short)  \(x.build)  \(x.app)") }
+    }
+}
+
+struct GuideCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "guide",
+        abstract: "How to work through xq: a guide for coding agents (and people), in Markdown.",
+        discussion: "The MCP tool guide returns the same text. Point your agent at it, for example in AGENTS.md.")
+
+    func run() throws {
+        output(AgentGuide.text)
     }
 }

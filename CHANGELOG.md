@@ -17,9 +17,11 @@ All notable changes to this project are listed here. The format follows
   queue. The server's instructions tell agents to take a turn before such work.
 - `xq status` and the menu show a take as a turn taken without a command, with the time left. In the MCP JSON, a
   take has `"take": true` and `until`. The history records a take that hit its time limit as `ran out of time`.
-- A Claude Code plugin in this repository (`/plugin install xq --marketplace freddi-kit/xq`): it connects `xq mcp`
-  and adds the skill `use-xq`, which tells the agent to run builds and tests through `xq run`, to take a turn around
-  work in Xcode or with Xcode's MCP tools and give it back, and to leave other people's jobs alone.
+- `xq guide` and the MCP tool `guide`: how an agent works through xq (xq run, take and give around work in Xcode,
+  simulators, the rules of a shared queue), for any agent, matching the installed version. The MCP server's
+  instructions point to it.
+- A small Claude Code plugin in this repository (`/plugin install xq --marketplace freddi-kit/xq`): it connects
+  `xq mcp` and adds the skill `use-xq`, which reads the guide before building, testing or using a simulator.
 - `xq cancel`, the MCP tool `cancel` and the menu's Stop take a take back without sending a signal to its owner
   (`xq cancel --kill` never kills anything for a take).
 

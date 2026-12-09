@@ -90,6 +90,7 @@ and still be run through xq itself.
 | `xq run [options] -- <command>` | Wait for a turn, then run the command. Options: `--label`, `--sim <name or UDID>` (repeatable), `--xcode <path or version>`, `--front`, `--solo`, `--cores`, `--mem`, `--no-nice`, `--no-boot` |
 | `xq take [--label L] [--sim <name or UDID>] [--minutes M] [--owner PID] [--no-boot]` | Wait for a turn and hold it, and the simulators, without a command. Prints the job number (see [below](#working-in-xcode)) |
 | `xq give [N]` | Give back a turn taken with `xq take` (default: the one held by this shell) |
+| `xq guide` | How an agent (or you) should work through xq, in Markdown; the MCP tool `guide` returns the same |
 | `xq status` (`st`) | Running and waiting jobs, the machine, simulators, recent jobs |
 | `xq wait [--job N]` | Wait until everything (or job N) is done, including `xcodebuild` outside xq |
 | `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please) |
@@ -168,26 +169,28 @@ commands in a row need only one turn. `Ctrl-C` while `xq take` waits withdraws i
 
 ## Use with Claude Code and other agents
 
-`xq mcp` is an [MCP](https://modelcontextprotocol.io) server over stdio. For Claude Code, this repository is also a
-plugin: it connects `xq mcp` and adds a skill (`use-xq`) that tells the agent to run builds and tests through
-`xq run`, to take a turn around work in Xcode or with Xcode's MCP tools, and to leave other people's jobs alone.
-Install xq first (the plugin starts the `xq` on your `PATH`), then, in Claude Code:
+`xq mcp` is an [MCP](https://modelcontextprotocol.io) server over stdio, for any agent that speaks MCP. `xq guide`
+(and the MCP tool `guide`) prints how an agent should work through xq: `xq run` for commands, `take` and `give` around
+work in Xcode or with Xcode's MCP tools, simulators, and the rules of a shared queue. It comes with xq, so it always
+matches the installed version. Point your agent at it, for example with a line in `AGENTS.md` or `CLAUDE.md`:
 
 ```
-/plugin install xq --marketplace freddi-kit/xq
+Before building or testing, read `xq guide` (or the xq MCP tool guide) and follow it.
 ```
 
-(or `/plugin marketplace add freddi-kit/xq` and `/plugin install xq@xq`). To connect only the server, without the
-skill:
+To connect the server to Claude Code:
 
 ```sh
 claude mcp add xq -- xq mcp
 ```
 
-If you have both, the server you added yourself is used and the plugin's copy is skipped. The plugin's tools are named
-`mcp__plugin_xq_xq__<tool>`, the ones you added `mcp__xq__<tool>`; this matters for permission rules.
+For Claude Code there is also a small plugin in this repository, which connects `xq mcp` and adds a skill
+(`use-xq`) that reads the guide when the agent is about to build, test or use a simulator. Install xq first (the
+plugin starts the `xq` on your `PATH`), then: `/plugin install xq --marketplace freddi-kit/xq`. If you also added
+the server yourself, yours is used and the plugin's copy is skipped; the tool names differ (`mcp__xq__<tool>` and
+`mcp__plugin_xq_xq__<tool>`), which matters for permission rules.
 
-Other agents that speak MCP start the same command. The agent then has these tools:
+The agent then has these tools:
 
 | Tool | What it does |
 |---|---|
@@ -195,6 +198,7 @@ Other agents that speak MCP start the same command. The agent then has these too
 | `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, and the full `ctx` |
 | `history` | Finished jobs |
 | `admit`, `hold`, `release` | Let a job past the room check, keep it waiting with a reason, or undo either |
+| `guide` | How to work through xq (the same as `xq guide`) |
 | `take`, `give` | Hold a turn without a command, for building, testing and running through Xcode (Xcode's MCP tools), and give it back |
 | `front`, `cancel` | Move a waiting job to the front, or stop a job (`SIGTERM`, like `xq cancel`) |
 | `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators |

@@ -156,6 +156,7 @@ outside the lock. stdout carries only MCP messages. What the server does is logg
 | Tool | Input | What it does |
 |---|---|---|
 | `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON |
+| `guide` | none | How to work through xq, in Markdown, the same as `xq guide`. The server's instructions ask agents to read it before their first build or test |
 | `explain` | `job` (default: the first waiting job) | Why the job waits now, what it would wait for at the head of the queue, the policy's and the built-in rule's answers, and the `ctx` |
 | `history` | `count` (default 20) | Finished jobs |
 | `admit` | `job`, `reason` | Let the job skip the room check (see [Admit and hold](policies.md#admit-and-hold)) |
