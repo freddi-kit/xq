@@ -120,7 +120,8 @@ struct CancelCommand: AsyncParsableCommand {
 
     func run() async throws {
         let id = job.id
-        guard let j = Store.readState().jobs.first(where: { $0.id == id }) else { fail("#\(id) does not exist (see xq status)") }
+        let j: Job
+        do { j = try Control.ownedJob(id) } catch { fail("\(error)", code: 1) }
         if kill {
             let pids = await ProcTable.current().descendants(of: j.wrapperPid).reversed().map(\.pid)
             for p in pids { Darwin.kill(p, SIGKILL) }
