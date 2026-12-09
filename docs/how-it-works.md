@@ -197,7 +197,9 @@ which agent holds a turn, and xq does not guess:
 - A turn is known by its job number. `take` returns it; `take` with `job` keeps waiting for that turn or returns it;
   `give` needs it. Without `job`, `take` returns the turn of the same process with the same `label`, if there is
   one, and otherwise queues a new one, so each agent should give its own label. A turn with another label is never
-  returned, and a turn of another process is refused.
+  returned, and a turn of another process is refused. The default label tells no agent apart, so without `job` and
+  `label`, a second `take` is refused while the first turn is queued or held: it neither hands that turn to another
+  agent nor queues a turn that would wait behind the agent's own.
 - Commands from the agent's shell are not inside the turn just because they run under the agent's process. An
   `xq run` is inside it only when started with `XQ_JOB_ID` set to the turn's number:
 

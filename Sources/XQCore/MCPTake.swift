@@ -24,7 +24,8 @@ extension XQMCP {
         `job` to keep waiting. Commands you run from a shell are inside the turn only with XQ_JOB_ID set to its \
         number (`XQ_JOB_ID=12 xq run -- xcodebuild ...`); a plain `xq run` waits in the queue like any other job. \
         Without `job`, take returns the turn of this agent's process with the same label, if there is one, and \
-        otherwise queues a new one, so give a label of your own.
+        otherwise queues a new one, so give a label of your own: with the default label, a second take without \
+        `job` is refused while the first turn is queued or held.
         """,
         inputSchema: schema([
             "label": ["type": "string", "description": "What the turn is for (shown to others). Default: \"an agent (MCP) in <folder>\"."],
@@ -113,7 +114,16 @@ extension XQMCP {
             job = found
         } else if let same = mine.first(where: { $0.label == label && $0.phase == .running })
                     ?? mine.first(where: { $0.label == label }) {
-            // The same agent calling again before it kept the number. A turn with another label is someone else's
+            // The same agent calling again before it kept the number. A turn with another label is someone else's.
+            // The default label tells no agent apart (subagents share the folder too): neither hand that turn out nor
+            // queue a second one behind it, which would wait for this agent's own turn
+            guard a.string("label") != nil else {
+                throw ToolError("""
+                    #\(same.id) \(same.label) is already \(same.phase == .running ? "held" : "queued") through this \
+                    agent's process. If it is yours, call take with job: \(same.id); otherwise give a label of your own \
+                    to queue another turn
+                    """)
+            }
             job = same
         } else {
             let config = Store.config()

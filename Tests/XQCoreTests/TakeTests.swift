@@ -295,6 +295,15 @@ import Testing
             try Store.update { s in s.jobs.removeAll { $0.id >= 9 } }
             #expect(Store.readState().jobs.count == 2)
 
+            // The default label tells no agent apart: a second take without job is refused, and nothing more is queued
+            let first = await XQMCP.call("take", ["wait": 0])
+            let id = Store.readState().jobs.last?.id ?? 0
+            #expect(id > 2 && text(first).hasPrefix("#\(id) an agent (MCP) in"), "\(text(first))")
+            let dup = await XQMCP.call("take", ["wait": 0])
+            #expect(dup.isError == true && text(dup).contains("take with job: \(id)"), "\(text(dup))")
+            #expect(Store.readState().jobs.count == 3)
+            #expect(text(await XQMCP.call("give", ["job": .int(id)])).hasPrefix("gave back #\(id)"))
+
             let none = await XQMCP.call("give", [:])
             #expect(none.isError == true && text(none).contains("job"), "\(text(none))")
             #expect(Store.readState().jobs.count == 2, "give without a number gives nothing back")
