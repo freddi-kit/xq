@@ -168,11 +168,24 @@ commands in a row need only one turn. `Ctrl-C` while `xq take` waits withdraws i
 
 ## Use with Claude Code and other agents
 
-`xq mcp` is an [MCP](https://modelcontextprotocol.io) server over stdio. Add it to Claude Code once:
+`xq mcp` is an [MCP](https://modelcontextprotocol.io) server over stdio. For Claude Code, this repository is also a
+plugin: it connects `xq mcp` and adds a skill (`use-xq`) that tells the agent to run builds and tests through
+`xq run`, to take a turn around work in Xcode or with Xcode's MCP tools, and to leave other people's jobs alone.
+Install xq first (the plugin starts the `xq` on your `PATH`), then, in Claude Code:
+
+```
+/plugin install xq --marketplace freddi-kit/xq
+```
+
+(or `/plugin marketplace add freddi-kit/xq` and `/plugin install xq@xq`). To connect only the server, without the
+skill:
 
 ```sh
 claude mcp add xq -- xq mcp
 ```
+
+If you have both, the server you added yourself is used and the plugin's copy is skipped. The plugin's tools are named
+`mcp__plugin_xq_xq__<tool>`, the ones you added `mcp__xq__<tool>`; this matters for permission rules.
 
 Other agents that speak MCP start the same command. The agent then has these tools:
 

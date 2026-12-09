@@ -1,0 +1,8 @@
+{
+  "name": "xq",
+  "description": "Connects Claude Code to xq (xq mcp) and teaches it to build, test and use simulators through the queue. Needs xq installed and on PATH.",
+  "author": { "name": "freddi-kit" },
+  "homepage": "https://github.com/freddi-kit/xq",
+  "repository": "https://github.com/freddi-kit/xq",
+  "license": "MIT"
+}

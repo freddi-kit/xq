@@ -1,0 +1,12 @@
+{
+  "name": "xq",
+  "description": "xq, a build queue and simulator lender for xcodebuild on macOS",
+  "owner": { "name": "freddi-kit" },
+  "plugins": [
+    {
+      "name": "xq",
+      "source": "./plugin",
+      "description": "Connects Claude Code to xq (xq mcp) and teaches it to build, test and use simulators through the queue"
+    }
+  ]
+}
