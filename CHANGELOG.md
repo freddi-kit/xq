@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - `xq take` and `xq give`: wait in the same queue as `xq run`, then hold a turn (one slot, and the `--sim`
   simulators, booted) without running a command, for work `xq run` cannot wrap: building, testing and running an
