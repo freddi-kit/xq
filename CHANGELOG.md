@@ -5,6 +5,21 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `xq take` and `xq give`: wait in the same queue as `xq run`, then hold a turn (one slot, and the `--sim`
+  simulators, booted) without running a command, for work `xq run` cannot wrap: building, testing and running an
+  app in Xcode, Xcode's MCP tools, or several commands in a row. The turn ends with `xq give`, when its owner exits
+  (`--owner`, default the shell that ran `xq take`), or after `--minutes` (default `leaseMinutes`). While it is held,
+  an `xq run` under the owner starts at once with the take's `XQ_JOB_ID` and simulators, and an `xcodebuild` there is
+  not counted again as running outside xq.
+- The MCP tools `take` and `give`, for agents that build, test or run through Xcode's MCP tools. The turn belongs to
+  the agent's process, and `take` waits at most `wait` seconds per call while the server keeps the place in the
+  queue. The server's instructions tell agents to take a turn before such work.
+- `xq status` and the menu show a take as a turn taken without a command, with the time left. In the MCP JSON, a
+  take has `"take": true` and `until`. The history records a take that hit its time limit as `ran out of time`.
+- `xq cancel`, the MCP tool `cancel` and the menu's Stop take a take back without sending a signal to its owner
+  (`xq cancel --kill` never kills anything for a take).
+
 ## [0.1.2] - 2026-12-09
 
 ### Added

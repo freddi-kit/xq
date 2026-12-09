@@ -29,6 +29,8 @@ each simulator to one job at a time and shuts down the ones nobody uses.
 - **Agents can steer it.** `xq mcp` is an MCP server. Claude Code and other coding agents can see the queue, explain
   why a job waits, admit or hold jobs, and borrow simulators. With the `agent` policy, an agent decides which job
   starts next.
+- **Turns for work outside `xq run`.** `xq take` (or the MCP tool `take`) waits in the same queue and holds a turn
+  without a command, for building and testing in Xcode, Xcode's MCP tools, or several commands in a row.
 - **Simulator leases.** `xq run --sim "iPhone 17e"` or `xq sim take` lends a simulator to one job at a time and boots it
   if needed. Simulators nobody has borrowed shut down after a few minutes.
 - **Project-aware.** Jobs that would write the same DerivedData never overlap. Already-built tests
@@ -86,6 +88,8 @@ and still be run through xq itself.
 | Command | What it does |
 |---|---|
 | `xq run [options] -- <command>` | Wait for a turn, then run the command. Options: `--label`, `--sim <name or UDID>` (repeatable), `--xcode <path or version>`, `--front`, `--solo`, `--cores`, `--mem`, `--no-nice`, `--no-boot` |
+| `xq take [--label L] [--sim <name or UDID>] [--minutes M] [--owner PID] [--no-boot]` | Wait for a turn and hold it, and the simulators, without a command. Prints the job number (see [below](#working-in-xcode)) |
+| `xq give [N]` | Give back a turn taken with `xq take` (default: the one held by this shell) |
 | `xq status` (`st`) | Running and waiting jobs, the machine, simulators, recent jobs |
 | `xq wait [--job N]` | Wait until everything (or job N) is done, including `xcodebuild` outside xq |
 | `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please) |
@@ -144,6 +148,24 @@ and one after the other if it does not.
 A command's result (the status, a list, the UDID from `xq sim take`, a path) goes to stdout. Messages for you start
 with `[xq]` and go to stderr, so `udid=$(xq sim take "iPhone 17e")` gets only the UDID.
 
+## Working in Xcode
+
+Xcode builds, tests and runs apps inside Xcode.app, without `xcodebuild`, so `xq run` cannot wrap that work, and the
+queue does not see it. `xq take` waits for a turn like `xq run`, then holds one slot and the `--sim` simulators
+(booted) without running anything:
+
+```sh
+xq take --label "MyApp in Xcode" --sim "iPhone 17e"   # waits, then prints the job number
+# build, test and run in Xcode
+xq give                                               # done: the next job may start
+```
+
+The turn ends with `xq give`, when its owner exits (by default the shell that ran `xq take`; in a script, pass
+`--owner $$`), or after `--minutes` (default `leaseMinutes`). While it is held, an `xq run` from that shell starts at
+once and gets the take's job number and simulators in `XQ_JOB_ID`, `XQ_SIM_UDID` and `XQ_SIM_UDIDS`, so a few
+commands in a row need only one turn. `Ctrl-C` while `xq take` waits withdraws it. See
+[Turns without a command](docs/how-it-works.md#turns-without-a-command-xq-take).
+
 ## Use with Claude Code and other agents
 
 `xq mcp` is an [MCP](https://modelcontextprotocol.io) server over stdio. Add it to Claude Code once:
@@ -160,9 +182,14 @@ Other agents that speak MCP start the same command. The agent then has these too
 | `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, and the full `ctx` |
 | `history` | Finished jobs |
 | `admit`, `hold`, `release` | Let a job past the room check, keep it waiting with a reason, or undo either |
+| `take`, `give` | Hold a turn without a command, for building, testing and running through Xcode (Xcode's MCP tools), and give it back |
 | `front`, `cancel` | Move a waiting job to the front, or stop a job (`SIGTERM`, like `xq cancel`) |
 | `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators |
 | `policy_list`, `policy_use`, `config_list`, `config_use` | See and switch the policy and the config file, for everyone |
+
+An agent that builds or tests through Xcode's MCP tools (`BuildProject`, `RunAllTests`, `RunProject` and the like)
+never starts `xcodebuild`, so it calls `take` first and `give` when done. The turn belongs to the agent's process:
+`xq run` from the same session starts at once while the agent holds it, and the turn ends when the agent exits.
 
 With the built-in **`agent` policy**, every job beyond `slots` waits until the agent (or you, with `xq admit`)
 admits it. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
@@ -251,8 +278,8 @@ Console.app, and how to keep debug entries.
 
 ## Documentation
 
-- [How it works](docs/how-it-works.md): the queue, state files, clean-up, simulator leases, idle shutdown, the MCP
-  server and debugging
+- [How it works](docs/how-it-works.md): the queue, state files, clean-up, turns taken without a command, simulator
+  leases, idle shutdown, the MCP server and debugging
 - [Policies](docs/policies.md): bundled policies, the `agent` policy, admit and hold, writing your own, the `ctx`
   reference
 - [Configuration](docs/configuration.md): project and user settings, every key, environment variables

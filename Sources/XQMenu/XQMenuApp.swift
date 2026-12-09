@@ -441,6 +441,10 @@ struct MenuContent: View {
         if let x = j.xcode { parts.append(x.short) }
         if !j.sims.isEmpty { parts.append("\(j.sims.count) \(j.sims.count == 1 ? "sim" : "sims")") }
         if j.solo { parts.append("solo") }
+        // A take holds the turn without a command (xq take, the MCP tool take)
+        if j.isTake {
+            parts.append("turn taken" + (j.phase == .running ? j.until.map { ", ends in " + Format.duration(max(0, Int($0.timeIntervalSinceNow))) } ?? "" : ""))
+        }
         if let u = j.usage, u.samples > 0, u.cores + u.gb >= 0.1 { parts.append(String(format: "%.1f cores · %.1f GB", u.cores, u.gb)) }
         if j.phase == .waiting {
             // The head of the queue also says why (other waiting jobs wait for it)

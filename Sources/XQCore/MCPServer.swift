@@ -13,7 +13,8 @@ public enum XQMCP {
     public static let instructions = """
         xq is a build queue and simulator lender shared by every project, terminal and agent on this Mac. \
         Heavy commands (xcodebuild and the like) run through `xq run`, wait in one first-come, first-served queue, \
-        and start when the policy says the Mac has room. Start with the status tool. Use explain to see why a job \
+        and start when the policy says the Mac has room. Before building, testing or running an app through Xcode \
+        (such as Xcode's MCP tools), take a turn with take, and give it back with give when done. Start with the status tool. Use explain to see why a job \
         waits. admit, hold, release, front and cancel change the queue for everyone on this Mac, and policy_use and \
         config_use change the settings for everyone: use them with care, and only for jobs you were asked to manage. \
         Under the agent policy, every job beyond `slots` waits until you (or a person) admit it.
@@ -42,7 +43,10 @@ public enum XQMCP {
         try await server.start(transport: StdioTransport()) { client, _ in
             Log.mcp.notice("client connected: \(client.name, privacy: .public) \(client.version, privacy: .public)")
         }
+        // Takes this server waits for keep moving between tool calls
+        let mover = Task { await moveTakes() }
         await server.waitUntilCompleted()
+        mover.cancel()
         await server.stop()
         Log.mcp.notice("the client closed the connection")
     }
@@ -71,6 +75,8 @@ public enum XQMCP {
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
                 "history": ["type": "integer", "description": "How many recent jobs to include. Default 5."],
              ]), annotations: readOnly),
+        takeTool,
+        giveTool,
         Tool(name: "explain", description: """
             Why a waiting job waits: the rule that stops it now, what it would wait for at the head of the queue, what \
             the policy in use and the built-in rule say, and the full `ctx` a policy script gets (machine, usage, \
@@ -217,6 +223,10 @@ public enum XQMCP {
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
             return Answer(text: snap.sims.isEmpty ? "no simulators found" : snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
                           json: ["simulators": snap.sims.map { simJSON($0, in: snap) }])
+        case "take":
+            return try await take(a)
+        case "give":
+            return try await give(a)
         case "sim_take":
             return try await takeSim(a)
         case "sim_give":
@@ -420,6 +430,10 @@ public enum XQMCP {
         if let s = j.started {
             o["started"] = iso(s)
             o["runningSeconds"] = Int(now.timeIntervalSince(s))
+        }
+        if j.isTake {
+            o["take"] = true
+            if let u = j.until { o["until"] = iso(u) }
         }
         if let x = j.xcode { o["xcode"] = x.short }
         if let u = j.usage, u.samples > 0 {

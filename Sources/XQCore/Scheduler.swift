@@ -80,7 +80,8 @@ public enum Scheduler {
     /// The xq run processes of running jobs (their descendants are inside xq)
     public static func managedRoots(_ s: State) -> [Int32] { s.running.map(\.wrapperPid) }
 
-    /// Cleanup: removes jobs whose xq run has died, and leases that have expired or whose job is gone. Returns the removed jobs.
+    /// Cleanup: removes jobs whose xq run (or, for a take, owner) has died, takes that ran out of time, and leases that
+    /// have expired or whose job is gone. Returns the removed jobs.
     /// Jobs and leases added between taking the process table and taking the lock are kept even if missing from the table (under high load
     /// ps can take several seconds, and jobs added meanwhile used to disappear). If the table is empty (ps failed), nothing is considered dead
     @discardableResult
@@ -92,9 +93,17 @@ public enum Scheduler {
         for j in dead {
             let what = "#\(j.id) \(j.label) (\(j.phase == .running ? "running" : "waiting"), xq run pid \(j.wrapperPid))"
             Log.tidy.notice("removed \(what, privacy: .public): xq run is gone (table had \(table, privacy: .public))")
-            s.record(j, status: j.phase == .running ? -1 : nil, at: now)
+            // A take ends normally when its owner does (the agent session or the shell that took it)
+            s.record(j, status: j.phase == .running ? (j.isTake ? 0 : -1) : nil, at: now)
         }
         s.jobs.removeAll { j in dead.contains { $0.id == j.id } }
+        // A turn taken without a command that nobody gave back ends at its time limit
+        let expired = s.jobs.filter { $0.isTake && $0.phase == .running && ($0.until.map { $0 <= now } ?? false) }
+        for j in expired {
+            Log.tidy.notice("ended #\(j.id, privacy: .public) \(j.label, privacy: .public): the turn taken without a command ran out of time")
+            s.record(j, status: Format.timeRanOut, at: now)
+        }
+        s.jobs.removeAll { j in expired.contains { $0.id == j.id } }
         let ids = Set(s.jobs.map(\.id))
         var stale: [(Lease, String)] = []
         s.leases.removeAll { l in
@@ -109,7 +118,7 @@ public enum Scheduler {
             let what = "\(l.name) (\(l.udid)) lent to \(l.label)"
             Log.tidy.notice("removed the lease of \(what, privacy: .public): \(why, privacy: .public)")
         }
-        return dead
+        return dead + expired
     }
 
     /// Why job id cannot start now (nil means it may start).

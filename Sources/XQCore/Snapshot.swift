@@ -191,11 +191,15 @@ public enum Format {
         return out.joined(separator: " ")
     }
 
+    /// The status recorded for a take that ran out of time
+    public static let timeRanOut: Int32 = -2
+
     public static func status(_ code: Int32?) -> String {
         guard let c = code else { return "cancelled" }
         switch c {
         case 0: return "succeeded"
         case -1: return "xq run died"
+        case timeRanOut: return "ran out of time"
         default: return "failed (\(c))"
         }
     }
@@ -230,7 +234,12 @@ public enum Format {
         for j in st.running {
             out.append("  #\(j.id) \(j.label) (\(j.project))  \(since(j.started))  pid \(j.childPid.map(String.init) ?? "-")" + (j.xcode.map { "  \($0.short)" } ?? "")
                 + (j.solo ? "  solo" : ""))
-            out.append("      \(command(j.argv))")
+            if j.isTake {
+                let left = j.until.map { ", ends in \(duration(max(0, Int($0.timeIntervalSinceNow))))" } ?? ""
+                out.append("      a turn taken without a command (give it back with xq give \(j.id))\(left)")
+            } else {
+                out.append("      \(command(j.argv))")
+            }
             if let u = j.usage, u.samples > 0 {
                 out.append(String(format: "      usage: now %.1f cores, %.1f GB (avg %.1f cores, peak %.1f GB)", u.cores, u.gb, u.avgCores, u.peakGB))
             }

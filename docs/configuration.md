@@ -133,7 +133,7 @@ read 200 on a Mac whose CPU is half idle.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `leaseMinutes` | Length of an `xq sim take` lease (minutes) | `60` |
+| `leaseMinutes` | Length of an `xq sim take` lease, and the time limit of a turn taken with `xq take` or the MCP tool `take` (minutes) | `60` |
 | `idleShutdownMinutes` | Shut down a simulator after it has been unused this long (0 to never) | `3` |
 | `neverUse` | UDIDs that are never lent out | `[]` |
 | `keepBooted` | UDIDs that are never shut down, not even by `xq sim tidy` | `[]` |
