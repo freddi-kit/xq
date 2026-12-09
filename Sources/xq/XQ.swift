@@ -120,8 +120,15 @@ struct CancelCommand: AsyncParsableCommand {
 
     func run() async throws {
         let id = job.id
-        guard let j = Store.readState().jobs.first(where: { $0.id == id }) else { fail("#\(id) does not exist (see xq status)") }
-        if kill, !j.isTake {
+        // A take runs no command: it is taken back, and nothing under its owner is signalled
+        if let take = Store.readState().jobs.first(where: { $0.id == id && $0.isTake }) {
+            do { try Control.cancel(id, by: "xq cancel") } catch { fail("\(error)", code: 1) }
+            say("took back #\(id) \(take.label)")
+            return
+        }
+        let j: Job
+        do { j = try Control.ownedJob(id) } catch { fail("\(error)", code: 1) }
+        if kill {
             let pids = await ProcTable.current().descendants(of: j.wrapperPid).reversed().map(\.pid)
             for p in pids { Darwin.kill(p, SIGKILL) }
             say("killed the command of #\(id)")
@@ -130,9 +137,8 @@ struct CancelCommand: AsyncParsableCommand {
                 sent SIGKILL to pids \(pids.map(String.init).joined(separator: " "), privacy: .public)
                 """)
         } else {
-            // A take runs no command: it is taken back, and nothing under its owner is signalled
             do { try Control.cancel(id, by: "xq cancel") } catch { fail("\(error)", code: 1) }
-            say(j.isTake ? "took back #\(id) \(j.label)" : "asked #\(id) \(j.label) to stop")
+            say("asked #\(id) \(j.label) to stop")
         }
     }
 }
