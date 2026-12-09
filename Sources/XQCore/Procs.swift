@@ -152,12 +152,14 @@ public struct ProcTable: Sendable {
 
     public func alive(_ pid: Int32) -> Bool { procs.contains { $0.pid == pid } }
 
-    /// Installed apps running inside a simulator (their paths contain /Devices/<UDID>/data/Containers/Bundle/Application/).
-    /// If one is running, someone is using it (some people run apps without borrowing through xq)
-    public func simApps(_ udids: [String]) -> [String: Proc] {
-        var out: [String: Proc] = [:]
+    /// When the newest installed app running inside each simulator started (their paths contain
+    /// /Devices/<UDID>/data/Containers/Bundle/Application/). If one is running, someone may be using it (some people
+    /// run apps without borrowing through xq)
+    public func simAppStarts(_ udids: [String]) -> [String: Date] {
+        var out: [String: Date] = [:]
         for p in procs where p.args.contains("/data/Containers/Bundle/Application/") {
-            for u in udids where p.args.localizedCaseInsensitiveContains("/Devices/\(u)/") { out[u] = p }
+            let started = taken.addingTimeInterval(-Double(p.elapsed))
+            for u in udids where p.args.localizedCaseInsensitiveContains("/Devices/\(u)/") { out[u] = max(out[u] ?? started, started) }
         }
         return out
     }

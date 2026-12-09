@@ -5,6 +5,14 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Idle shutdown ignores apps left running by the job that held the simulator.** An installed app running inside a
+  simulator used to keep it booted for good, so a simulator that a UI test or an agent left with its app open was
+  never shut down. xq now notes when each simulator is given back (a lease ends or is returned, or the job that
+  borrowed it ends), in `returned.json` next to `state.json`, and an app that was already running then does not
+  count. An app started after that, or in a simulator xq never lent, still keeps it booted. A simulator given back
+  before this version has no such note, so its apps still count until it is lent once more.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

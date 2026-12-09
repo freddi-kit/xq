@@ -329,7 +329,10 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   - nobody holds it, and no job (waiting or running) asked for it;
   - no process has its UDID on the command line (for example `xcodebuild -destination id=<UDID>` or
     `xcrun simctl io <UDID> recordVideo`);
-  - no app you installed is running inside it, so people who use simulators without xq are not interrupted;
+  - no app you installed is running inside it, so people who use simulators without xq are not interrupted. An app
+    that was already running when the simulator was last given back (a lease ended, or the job that borrowed it
+    ended) was left by whoever held it, and does not count; one started after that, or in a simulator xq never lent,
+    does;
   - it is not listed in `keepBooted`.
 
   `xq status` and the menu show the time left before each one is shut down.
