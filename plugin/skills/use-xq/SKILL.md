@@ -12,5 +12,6 @@ and follow it:
 - otherwise: run `xq guide`.
 
 In short: run commands with `xq run`; around work in Xcode or with Xcode's MCP tools, `take` a turn and `give` it
-back as soon as you are done; change only your own jobs. If xq is missing or does not work, tell the user instead of
+back as soon as you are done; change only your own jobs. When `take` or `sim_take` answers that it still waits, that
+is not an error: call it again to keep waiting. If xq is missing or does not work, tell the user instead of
 going around it.

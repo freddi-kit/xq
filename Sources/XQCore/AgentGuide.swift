@@ -49,7 +49,9 @@ public enum AgentGuide {
 
         To use a simulator without building (screenshots, recordings, interacting with an app already installed), \
         borrow it with sim_take (`xq sim take "<name>" --label "<what>"`) and return it with sim_give \
-        (`xq sim give "<name>"`). Never use a simulator that xq says is lent to someone else.
+        (`xq sim give "<name>"`). If someone else has it, sim_take waits up to `wait` seconds (default 60) and then \
+        says who has it: call it again to keep waiting (from a shell, `xq sim take --wait` waits until it is free). \
+        Never use a simulator that xq says is lent to someone else.
 
         ## Rules
 

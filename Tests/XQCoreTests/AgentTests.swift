@@ -261,6 +261,11 @@ import Testing
             #expect((t.description ?? "").count > 20, "\(t.name) needs a description")
             #expect(!(t.description ?? "").contains("\u{2026}"))
         }
+        // sim_take waits like take, with the same argument
+        for name in ["take", "sim_take"] {
+            let props = XQMCP.tools.first { $0.name == name }?.inputSchema.objectValue?["properties"]?.objectValue
+            #expect(props?["wait"]?.objectValue?["type"] == "integer", "\(name)")
+        }
         let cancel = XQMCP.tools.first { $0.name == "cancel" }
         #expect(cancel?.annotations.destructiveHint == true)
         #expect(cancel?.description?.contains("with care") == true)
