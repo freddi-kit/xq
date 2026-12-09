@@ -81,6 +81,8 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var decision: Decision?
     /// Under the agent policy: when the job first waited for an agent (agentTimeoutSeconds counts from here)
     public var agentWaitSince: Date?
+    /// A turn taken without a command (xq take, the MCP tool take) ends at this time even if nobody gives it back
+    public var until: Date?
 
     public init(id: Int, label: String, cwd: String, argv: [String], wrapperPid: Int32, sims: [String],
                 xcode: Xcode? = nil, created: Date = Date()) {
@@ -118,9 +120,13 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         policy = try c.decodeIfPresent(String.self, forKey: .policy)
         decision = try? c.decodeIfPresent(Decision.self, forKey: .decision)
         agentWaitSince = try? c.decodeIfPresent(Date.self, forKey: .agentWaitSince)
+        until = try? c.decodeIfPresent(Date.self, forKey: .until)
     }
 
     public var admitted: Bool { decision?.kind == .admit }
+    /// A turn taken without a command (xq take, the MCP tool take): it holds a slot, and its simulators, until it is
+    /// given back. xq run always has a command, so an empty one marks a take (older versions of xq keep it as it is)
+    public var isTake: Bool { argv.isEmpty }
     public var held: Bool { decision?.kind == .hold }
 
     /// Identifies the project (the -derivedDataPath if given, otherwise the folder it was started in).

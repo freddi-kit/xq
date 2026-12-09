@@ -140,6 +140,10 @@ xq policy use agent
 claude mcp add xq -- xq mcp      # the agent can now admit jobs
 ```
 
+A turn taken with `xq take` or the MCP tool `take` is a job too, so beyond `slots` it waits for an admit in the same
+way. An agent that asks for a turn and gets `waiting for an agent to admit it` back can look at the queue with
+`explain` and admit its own take, if that is what it was asked to manage.
+
 If nobody answers, the job waits forever. To wait only for a while, set `agentTimeoutSeconds` in the config. After
 that many seconds without an admit or a hold, the built-in `cores` rule decides for that job. The time counts from
 when the job first waited for an agent, and starts again after `xq release`.

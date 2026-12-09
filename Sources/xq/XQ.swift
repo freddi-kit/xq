@@ -19,7 +19,7 @@ struct XQ: AsyncParsableCommand {
             """,
         version: XQVersion.current,
         subcommands: [
-            RunCommand.self, StatusCommand.self, WaitCommand.self, CancelCommand.self, FrontCommand.self,
+            RunCommand.self, TakeCommand.self, GiveCommand.self, StatusCommand.self, WaitCommand.self, CancelCommand.self, FrontCommand.self,
             AdmitCommand.self, HoldCommand.self, ReleaseCommand.self,
             SimCommand.self, HistoryCommand.self, XcodeCommand.self, ConfigCommand.self, PolicyCommand.self,
             LogCommand.self, MCPCommand.self,
@@ -120,6 +120,12 @@ struct CancelCommand: AsyncParsableCommand {
 
     func run() async throws {
         let id = job.id
+        // A take runs no command: it is taken back, and nothing under its owner is signalled
+        if let take = Store.readState().jobs.first(where: { $0.id == id && $0.isTake }) {
+            do { try Control.cancel(id, by: "xq cancel") } catch { fail("\(error)", code: 1) }
+            say("took back #\(id) \(take.label)")
+            return
+        }
         let j: Job
         do { j = try Control.ownedJob(id) } catch { fail("\(error)", code: 1) }
         if kill {

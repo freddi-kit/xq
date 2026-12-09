@@ -104,6 +104,29 @@ struct RunCommand: AsyncParsableCommand {
             }
         }
         let lab = label ?? defaultLabel(argv)
+
+        // an xq run under the owner of a take (xq take in this shell, or an agent that took a turn): the turn has
+        // already come. Its simulators are the take's
+        let before = Store.readState()
+        if before.running.contains(where: \.isTake),
+           let take = Turn.enclosing(getpid(), state: before, procs: await ProcTable.current()) {
+            if let u = udids.first(where: { !take.sims.contains($0) }) {
+                let name = sims.first { $0.udid == u }?.name ?? u
+                fail("inside #\(take.id) \(take.label), which did not take \(name): give the turn back and take it with that simulator", code: 1)
+            }
+            say("inside #\(take.id) \(take.label), running without waiting")
+            Log.queue.info("inside #\(take.id, privacy: .public), running \(Format.command(argv), privacy: .public) without waiting")
+            var childEnv = env
+            childEnv["DEVELOPER_DIR"] = xcode.developerDir
+            childEnv["XQ_JOB_ID"] = "\(take.id)"
+            let use = udids.isEmpty ? take.sims : udids
+            if let first = use.first {
+                childEnv["XQ_SIM_UDID"] = first
+                childEnv["XQ_SIM_UDIDS"] = use.joined(separator: ",")
+            }
+            throw ExitCode(await spawn(argv, env: childEnv, nice: noNice ? 0 : config.nice, runner: runner))
+        }
+
         let cwd = FileManager.default.currentDirectoryPath
         let (solo, front, userCores, userGB) = (self.solo, self.front, cores, self.userGB)
         let id = update { s -> Int in
@@ -127,7 +150,7 @@ struct RunCommand: AsyncParsableCommand {
             """)
 
         let waitStart = Date()
-        await waitForTurn(id: id, label: lab, sims: sims)
+        _ = await waitForTurn(id: id, label: lab, sims: sims)
 
         // borrowed simulators that are shut down are booted (the menu bar shuts unused ones down)
         if !noBoot, !udids.isEmpty {
@@ -162,86 +185,6 @@ struct RunCommand: AsyncParsableCommand {
         throw ExitCode(status)
     }
 
-    /// Wait until the job may start, then mark it running and lend its simulators.
-    private func waitForTurn(id: Int, label lab: String, sims: [Sim]) async {
-        var last = ""
-        var lastScan = Date.distantPast
-        var policyError = ""
-        while true {
-            // A waiter that is not at the head cannot start before the ones ahead of it, so it only reads the state and
-            // skips ps (several waiters each running ps every 2 s used almost a whole core). It still reads ps every
-            // 30 s to clean up dead jobs.
-            let st = Store.readState()
-            if let me = st.jobs.first(where: { $0.id == id }), let first = st.waiting.first, first.id != id,
-               Date().timeIntervalSince(lastScan) < 30 {
-                // A hold or an admit of this job is worth telling, too
-                let text = Scheduler.Blocker.ahead(first).text + (me.decision.map { "; \($0.text)" } ?? "")
-                if text != last {
-                    say("#\(id) \(lab): waiting — \(text)")
-                    Log.queue.info("#\(id, privacy: .public) waiting: \(text, privacy: .public)")
-                    last = text
-                }
-                try? await Task.sleep(for: .seconds(3))
-                continue
-            }
-            lastScan = Date()
-            // CPU time actually used is measured alongside ps, before taking the lock
-            async let measuring = Resources.measured()
-            let procs = await ProcTable.current()
-            let machine = await measuring
-            let cfg = Store.config()
-            // The policy is asked before taking the lock, so a slow script never blocks anyone else.
-            // A job that is admitted or held does not need its answer
-            var decision: Policy.Decision?
-            if Policy.isCustom(cfg) {
-                let pre = Store.readState()
-                if let job = pre.jobs.first(where: { $0.id == id }), job.decision == nil {
-                    let builtin = Scheduler.builtinRule(for: job, state: pre, procs: procs, config: cfg, resources: machine)
-                    let ctx = Policy.context(job: job, state: pre, procs: procs, config: cfg, resources: machine, builtin: builtin)
-                    switch await Policy.decide(config: cfg, context: ctx) {
-                    case .decided(let d): decision = d
-                    case .failed(let why):
-                        if why != policyError { say("the policy failed — \(why) (using the built-in rule)") }
-                        policyError = why
-                    case .builtin: break
-                    }
-                }
-            }
-            let policyName = Policy.name(cfg)
-            let r: (Scheduler.Blocker?, Bool, Job.Decision?) = update { s in
-                Scheduler.tidy(&s, procs: procs)
-                guard let job = s.jobs.first(where: { $0.id == id }) else { return (nil, true, nil) }
-                if let b = Scheduler.blocker(for: id, state: s, procs: procs, config: cfg, resources: { machine }, policy: decision) {
-                    Scheduler.note(b, for: id, in: &s)
-                    return (b, false, nil)
-                }
-                Scheduler.start(id, in: &s, sims: sims)
-                if let i = s.jobs.firstIndex(where: { $0.id == id }) {
-                    s.jobs[i].policy = policyName + (job.admitted ? " (admitted)" : "")
-                }
-                return (nil, false, job.decision)
-            }
-            if r.1 {
-                Log.queue.notice("#\(id, privacy: .public) was removed from the queue while waiting")
-                fail("#\(id) was withdrawn", code: 130)
-            }
-            guard let b = r.0 else {
-                // A policy that says "wait" is still overruled while a slot is free
-                let how = r.2.map(\.text)
-                    ?? decision.map { "the policy said \($0.allow ? "allow" : "wait")" + ($0.reason.isEmpty ? "" : ": \($0.reason)") }
-                    ?? "built-in rule"
-                Log.queue.notice("started #\(id, privacy: .public) \(lab, privacy: .public) with policy \(policyName, privacy: .public) (\(how, privacy: .public))")
-                return
-            }
-            if b.text != last {
-                say("#\(id) \(lab): waiting — \(b.text)")
-                Log.queue.info("#\(id, privacy: .public) waiting: \(b.text, privacy: .public)")
-                last = b.text
-            }
-            try? await Task.sleep(for: .seconds(2))
-        }
-    }
-
     /// Every 5 s, measure the CPU and memory used by the command and the simulators it borrowed (for the next estimate).
     private func meterUsage(id: Int, udids: [String], runner: Runner) -> Task<Void, Never> {
         Task {
@@ -266,5 +209,50 @@ struct RunCommand: AsyncParsableCommand {
                 }
             }
         }
+    }
+}
+
+/// Wait until the job may start, then mark it running and lend its simulators (xq run, xq take). take: who holds
+/// a take once it starts, and for how long. Returns the job as it started
+func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil) async -> Job {
+    var last = ""
+    var lastScan = Date.distantPast
+    var policyError = ""
+    while true {
+        // A waiter that is not at the head cannot start before the ones ahead of it, so it only reads the state and
+        // skips ps (several waiters each running ps every 2 s used almost a whole core). It still reads ps every
+        // 30 s to clean up dead jobs.
+        let st = Store.readState()
+        if let me = st.jobs.first(where: { $0.id == id }), let first = st.waiting.first, first.id != id,
+           Date().timeIntervalSince(lastScan) < 30 {
+            // A hold or an admit of this job is worth telling, too
+            let text = Scheduler.Blocker.ahead(first).text + (me.decision.map { "; \($0.text)" } ?? "")
+            if text != last {
+                say("#\(id) \(lab): waiting — \(text)")
+                Log.queue.info("#\(id, privacy: .public) waiting: \(text, privacy: .public)")
+                last = text
+            }
+            try? await Task.sleep(for: .seconds(3))
+            continue
+        }
+        lastScan = Date()
+        let r: (result: Turn.Result, policyError: String?)
+        do { r = try await Turn.step(id, sims: sims, take: take) } catch { fail("cannot write the state: \(error)") }
+        if let why = r.policyError, why != policyError { say("the policy failed — \(why) (using the built-in rule)") }
+        policyError = r.policyError ?? ""
+        let b: Scheduler.Blocker
+        switch r.result {
+        case .started(let job): return job
+        case .gone:
+            Log.queue.notice("#\(id, privacy: .public) was removed from the queue while waiting")
+            fail("#\(id) was withdrawn", code: 130)
+        case .waiting(let w): b = w
+        }
+        if b.text != last {
+            say("#\(id) \(lab): waiting — \(b.text)")
+            Log.queue.info("#\(id, privacy: .public) waiting: \(b.text, privacy: .public)")
+            last = b.text
+        }
+        try? await Task.sleep(for: .seconds(2))
     }
 }

@@ -61,9 +61,15 @@ public enum Control {
     }
 
     /// Stop a running job or withdraw a waiting one: SIGTERM to its xq run, which forwards it to the command
-    /// (a waiting xq run withdraws the job and exits)
+    /// (a waiting xq run withdraws the job and exits). A take is taken back without a signal
     @discardableResult
     public static func cancel(_ id: Int, by: String) throws -> Job {
+        // A take runs no command, and its pid is the owner (a shell or an agent): nothing is signalled
+        if let take = Store.readState().jobs.first(where: { $0.id == id && $0.isTake }) {
+            try Store.update { s in Scheduler.finish(id, status: nil, in: &s) }
+            Log.queue.notice("cancel #\(id, privacy: .public) \(take.label, privacy: .public) (\(by, privacy: .public)): took the turn back")
+            return take
+        }
         let job = try ownedJob(id)
         guard Darwin.kill(job.wrapperPid, SIGTERM) == 0 else {
             throw XQError.io("cannot signal xq run pid \(job.wrapperPid) of #\(id): \(String(cString: strerror(errno)))")

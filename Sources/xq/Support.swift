@@ -66,6 +66,13 @@ final class Runner: @unchecked Sendable {
         }
     }
 
+    /// Stop handling signals (xq take, once the turn belongs to its owner)
+    func uninstall() {
+        for src in sources { src.cancel() }
+        sources = []
+        for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig, SIG_DFL) }
+    }
+
     func handle(_ sig: Int32) {
         let id = jobId
         if let pid = childPid {
