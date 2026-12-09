@@ -291,6 +291,7 @@ public enum XQMCP {
         if config.neverUse.contains(sim.udid) { throw ToolError("\(sim.name) is never lent (neverUse in the config)") }
         let wait = min(max(a.int("wait") ?? 60, 0), 600)
         let deadline = Date().addingTimeInterval(Double(wait))
+        var waited = false
         while true {
             let procs = await ProcTable.current()
             guard let why = try Control.lend(sim, label: label, minutes: minutes, owner: nil, sims: sims, procs: procs,
@@ -299,13 +300,16 @@ public enum XQMCP {
                 return Answer(text: "\(sim.name) is not free: \(why). Call sim_take again to keep waiting.",
                               json: ["taken": false, "name": sim.name, "udid": sim.udid, "blocker": why])
             }
+            waited = true
             try? await Task.sleep(for: .seconds(2))
         }
         Log.sims.notice("""
             lent \(sim.name, privacy: .public) (\(sim.udid, privacy: .public)) to \(label, privacy: .public) \
             for \(minutes, privacy: .public) min (MCP)
             """)
-        if !sim.booted { await Sims.boot(sim.udid, xcode: try? await Xcodes.resolve()) }
+        // Read again: while this call waited, whoever had it may have booted or shut it down
+        let booted = waited ? await Sims.list().first(where: { $0.udid == sim.udid })?.booted ?? sim.booted : sim.booted
+        if !booted { await Sims.boot(sim.udid, xcode: try? await Xcodes.resolve()) }
         return Answer(text: "\(sim.udid)\nborrowed \(sim.name) (\(sim.os)) for \(minutes) min. Give it back with sim_give.",
                       json: ["taken": true, "udid": sim.udid, "name": sim.name, "os": sim.os, "minutes": minutes,
                              "until": iso(Date().addingTimeInterval(Double(minutes) * 60))])
