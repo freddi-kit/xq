@@ -14,7 +14,9 @@ public enum XQMCP {
         xq is a build queue and simulator lender shared by every project, terminal and agent on this Mac. \
         Heavy commands (xcodebuild and the like) run through `xq run`, wait in one first-come, first-served queue, \
         and start when the policy says the Mac has room. Before building, testing or running an app through Xcode \
-        (such as Xcode's MCP tools), take a turn with take, and give it back with give when done. Read the guide \
+        (such as Xcode's MCP tools), take a turn with take, and give it back with give when done. Several agents may \
+        share this server, so keep the job number take returns: pass it to give, and run shell commands inside the \
+        turn with XQ_JOB_ID=<number> xq run. Read the guide \
         tool once before your first build or test, then start with the status tool. Use explain to see why a job \
         waits. admit, hold, release, front and cancel change the queue for everyone on this Mac, and policy_use and \
         config_use change the settings for everyone: use them with care, and only for jobs you were asked to manage. \
@@ -441,6 +443,8 @@ public enum XQMCP {
         }
         if j.isTake {
             o["take"] = true
+            if j.agentTake { o["agentTake"] = true }
+            if !j.inside.isEmpty { o["inside"] = j.inside.map(Int.init) }
             if let u = j.until { o["until"] = iso(u) }
         }
         if let x = j.xcode { o["xcode"] = x.short }

@@ -164,7 +164,7 @@ xq give                                               # done: the next job may s
 The turn ends with `xq give`, when its owner exits (by default the shell that ran `xq take`; in a script, pass
 `--owner $$`), or after `--minutes` (default `leaseMinutes`). While it is held, an `xq run` from that shell starts at
 once and gets the take's job number and simulators in `XQ_JOB_ID`, `XQ_SIM_UDID` and `XQ_SIM_UDIDS`, so a few
-commands in a row need only one turn. `Ctrl-C` while `xq take` waits withdraws it. See
+commands in a row need only one turn. So does an `xq run` started elsewhere with `XQ_JOB_ID` set to the take's number. `Ctrl-C` while `xq take` waits withdraws it. See
 [Turns without a command](docs/how-it-works.md#turns-without-a-command-xq-take).
 
 ## Use with Claude Code and other agents
@@ -205,8 +205,10 @@ The agent then has these tools:
 | `policy_list`, `policy_use`, `config_list`, `config_use` | See and switch the policy and the config file, for everyone |
 
 An agent that builds or tests through Xcode's MCP tools (`BuildProject`, `RunAllTests`, `RunProject` and the like)
-never starts `xcodebuild`, so it calls `take` first and `give` when done. The turn belongs to the agent's process:
-`xq run` from the same session starts at once while the agent holds it, and the turn ends when the agent exits.
+never starts `xcodebuild`, so it calls `take` first and `give` when done. The turn ends when the agent's process
+exits. Several agents may share that process and its `xq mcp` (subagents in Claude Code do), so a turn is known by
+its job number: `take` returns it, `give` needs it, and a shell command runs inside the turn only with `XQ_JOB_ID` set
+to it (`XQ_JOB_ID=12 xq run -- xcodebuild ...`). A plain `xq run` from the agent waits in the queue like any other job.
 
 With the built-in **`agent` policy**, every job beyond `slots` waits until the agent (or you, with `xq admit`)
 admits it. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See

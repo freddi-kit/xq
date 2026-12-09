@@ -46,7 +46,7 @@ struct TakeCommand: AsyncParsableCommand {
         let owner = self.owner ?? getppid()
         let minutes = self.minutes ?? config.leaseMinutes
         if Darwin.kill(owner, 0) != 0, errno == ESRCH { fail("no process \(owner) to keep the turn for", code: 1) }
-        if let held = Store.readState().running.first(where: { $0.isTake && $0.wrapperPid == owner }) {
+        if let held = Store.readState().running.first(where: { $0.isTake && !$0.agentTake && $0.wrapperPid == owner }) {
             say("#\(held.id) \(held.label) already holds a turn for pid \(owner). Give it back with: xq give \(held.id)")
             output("\(held.id)")
             return

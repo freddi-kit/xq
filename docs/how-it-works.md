@@ -50,10 +50,12 @@ command that holds a turn for such work:
 2. **Hold.** When its turn comes, it holds one slot and its simulators (booted, unless `--no-boot`) and prints the job
    number. From then on the turn belongs to its *owner*: the process given with `--owner`, by default the parent of
    `xq take` (usually your shell). In a script, pass `--owner $$`.
-3. **Work inside it.** Commands run under the owner are inside the turn:
-   - an `xq run` there starts at once (it says `inside #7`), with `XQ_JOB_ID` set to the take's number and the
+3. **Work inside it.** Commands run under the owner of an `xq take` are inside the turn, and so is an `xq run`
+   started with `XQ_JOB_ID` set to the take's number (the only way into a turn taken with the MCP tool `take`; see
+   [Turns for an agent](#turns-for-an-agent)):
+   - such an `xq run` starts at once (it says `inside #7`), with `XQ_JOB_ID` set to the take's number and the
      take's simulators in `XQ_SIM_UDID` and `XQ_SIM_UDIDS`. An `xq run --sim` that names a simulator the take did not
-     borrow is refused;
+     borrow is refused. While it runs, its pid is kept in the take's `inside` list;
    - an `xcodebuild` there is not counted again as a program running outside xq.
 4. **End.** The turn ends with whichever comes first:
    - `xq give [N]` (without a number, the turn held by this shell or one of its parents). The history records it as
@@ -67,7 +69,10 @@ the turn back without sending any signal, since its pid is the owner (a shell or
 kills anything for a take.
 
 In the state file, a take is a job with an empty command, which older versions of xq keep as it is. Its time limit is
-the field `until`. An older xq that rewrites the state may drop it; the take then still ends when its owner exits.
+the field `until`, a take made with the MCP tool `take` has `agentTake: true`, and the `xq run` processes inside it
+are in `inside`. An older xq that rewrites the state may drop these fields: the take then still ends when its owner
+exits, but an MCP take is treated like an `xq take` again (everything under the agent's process is inside it) until
+every `xq mcp` and `xq run` of the older version has exited.
 
 ## Cleaning up after crashes
 
@@ -79,7 +84,8 @@ hold:
 - the table is not empty (a failed `ps` never removes anything);
 - `kill(pid, 0)` confirms that the process is really gone.
 
-For a take that is running, the process is its owner. A take whose time limit has passed is removed too.
+For a take that is running, the process is its owner. A take whose time limit has passed is removed too, and so is
+an `xq run` in a take's `inside` list whose process is gone.
 
 Each removal is logged in the `tidy` category, with the reason. So is each time the last check kept an entry whose
 process was alive but missing from `ps` (see [Debugging](#debugging)).
@@ -89,7 +95,9 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
 - **Jobs in xq**: everything started by `xq run`.
 - **Programs outside xq**: processes named in `watch` (default `xcodebuild`) that were not started by xq. A script
   and the `xcodebuild` inside it count as one. A script that is itself waiting in xq doesn't count, so two scripts
-  never wait for each other. Neither does an `xcodebuild` under the owner of a take: the take already counts.
+  never wait for each other. Neither does an `xcodebuild` under the owner of an `xq take`, or under an `xq run`
+  inside a take: the take already counts. An `xcodebuild` that an agent starts without `xq run` does count, even while
+  another agent of the same process holds a turn.
 - **Takes**: a turn taken with `xq take` or the MCP tool `take` counts as a running job until it is given back.
 - **Same DerivedData**: two jobs with the same `-derivedDataPath` (or, without one, started in the same folder)
   never overlap. The exception is two `xcodebuild test-without-building` runs, which only read the build products.
@@ -164,8 +172,8 @@ outside the lock. stdout carries only MCP messages. What the server does is logg
 | `release` | `job` | Clear an admit or a hold |
 | `front` | `job` | Move a waiting job to the front |
 | `cancel` | `job` | Stop a running job or withdraw a waiting one (`SIGTERM` to its `xq run`, like `xq cancel`). A take is taken back without a signal |
-| `take` | `label`, `simulators` (a list), `minutes`, `wait` (seconds, 0 to 600, default 60) | Wait for a turn and hold it, and the simulators (booted), without a command, like `xq take`. Returns the job number and the simulators' UDIDs |
-| `give` | `job` (default: all of this agent's turns) | Give the turn back, and its simulators |
+| `take` | `label`, `job`, `simulators` (a list), `minutes`, `wait` (seconds, 0 to 600, default 60) | Wait for a turn and hold it, and the simulators (booted), without a command, like `xq take`. Returns the job number and the simulators' UDIDs. With `job`, keeps waiting for that turn or returns it |
+| `give` | `job` (required) | Give the turn back, and its simulators |
 | `sim_list` | | Simulators and who has them |
 | `sim_take` | `simulator`, `minutes`, `label` | Borrow a simulator and get its UDID. It is booted if needed. The lease belongs to no process and ends after `minutes` (default `leaseMinutes`) |
 | `sim_give` | `simulator` | Return it (not one a running job borrowed) |
@@ -173,25 +181,48 @@ outside the lock. stdout carries only MCP messages. What the server does is logg
 | `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |
 
 Decisions made through MCP are shown as `(MCP)`, for example `admitted (MCP): small job`. In the JSON of `status`, a
-take has `"take": true` and its time limit in `until`.
+take has `"take": true` and its time limit in `until`; one made with the MCP tool `take` also has `"agentTake": true`,
+and the pids of the `xq run` processes inside it in `inside`.
 
 ### Turns for an agent
 
 The server's instructions tell the agent to call `take` before building, testing or running an app through Xcode,
 and `give` when done. The owner of the turn is the agent's process (the parent of `xq mcp`), so the turn ends when
-the agent exits, and an `xq run` from the same agent session starts at once while it holds the turn.
+the agent exits.
+
+One agent process may run several agents at once, and they share its `xq mcp`: in Claude Code, subagents run their
+shell commands under the same process and call the same server. So neither the process tree nor the server tells
+which agent holds a turn, and xq does not guess:
+
+- A turn is known by its job number. `take` returns it; `take` with `job` keeps waiting for that turn or returns it;
+  `give` needs it. Without `job`, `take` returns the turn of the same process with the same `label`, if there is
+  one, and otherwise queues a new one, so each agent should give its own label. A turn with another label is never
+  returned, and a turn of another process is refused. The default label tells no agent apart, so without `job` and
+  `label`, a second `take` is refused while the first turn is queued or held: it neither hands that turn to another
+  agent nor queues a turn that would wait behind the agent's own.
+- Commands from the agent's shell are not inside the turn just because they run under the agent's process. An
+  `xq run` is inside it only when started with `XQ_JOB_ID` set to the turn's number:
+
+  ```sh
+  XQ_JOB_ID=12 xq run --label "MyApp build" -- xcodebuild -scheme MyApp build
+  ```
+
+  A plain `xq run` waits in the queue like any other job (and says so, naming the agent turns above it). Only the
+  processes of `xq run`s inside the turn count as the turn's: an `xcodebuild` that another agent of the same process
+  starts on its own is counted as running outside xq, and the agent process's own CPU is not the turn's.
 
 A tool call must return, so `take` waits at most `wait` seconds. If the turn has not come by then, it answers why the
 job waits and where it is in the queue. The place is kept: the server keeps the take moving in the background
-between calls, and it starts as soon as it may. Calling `take` again keeps waiting, or returns the turn once it is
-held.
+between calls, and it starts as soon as it may. Calling `take` again with `job` keeps waiting, or returns the turn
+once it is held.
 
 ### Safety
 
 The agent acts with your user account and for everyone on the Mac:
 
 - `cancel` stops any job in the queue, including those of other terminals, people and agents. Their work is lost.
-- `give` gives back only the agent's own turns; someone else's turn can only be taken back with `cancel`.
+- `give` gives back only turns taken through the agent's own process, one job number at a time; someone else's turn
+  can only be taken back with `cancel`.
 - `policy_use` and `config_use` change the settings for every xq process that uses your config, and the menu bar.
 - `hold` can keep the whole queue waiting, because a held job keeps its place.
 

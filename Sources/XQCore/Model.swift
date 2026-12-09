@@ -83,6 +83,11 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var agentWaitSince: Date?
     /// A turn taken without a command (xq take, the MCP tool take) ends at this time even if nobody gives it back
     public var until: Date?
+    /// A take made by the MCP tool take. Its owner is the agent's process, which may run several agents at once
+    /// (subagents share it), so its descendants are not taken to be inside the turn: only `inside` is
+    public var agentTake = false
+    /// For a take: the xq run processes running inside it (started with XQ_JOB_ID set to the take's number)
+    public var inside: [Int32] = []
 
     public init(id: Int, label: String, cwd: String, argv: [String], wrapperPid: Int32, sims: [String],
                 xcode: Xcode? = nil, created: Date = Date()) {
@@ -121,6 +126,8 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         decision = try? c.decodeIfPresent(Decision.self, forKey: .decision)
         agentWaitSince = try? c.decodeIfPresent(Date.self, forKey: .agentWaitSince)
         until = try? c.decodeIfPresent(Date.self, forKey: .until)
+        agentTake = try c.decodeIfPresent(Bool.self, forKey: .agentTake) ?? false
+        inside = try c.decodeIfPresent([Int32].self, forKey: .inside) ?? []
     }
 
     public var admitted: Bool { decision?.kind == .admit }
@@ -128,6 +135,10 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     /// given back. xq run always has a command, so an empty one marks a take (older versions of xq keep it as it is)
     public var isTake: Bool { argv.isEmpty }
     public var held: Bool { decision?.kind == .hold }
+
+    /// The processes whose descendants run inside the job once it runs: its xq run, or a take's owner, plus the xq
+    /// runs inside a take. An MCP take's owner is left out: other agents in the same process are not inside its turn
+    public var roots: [Int32] { (agentTake ? [] : [wrapperPid]) + inside }
 
     /// Identifies the project (the -derivedDataPath if given, otherwise the folder it was started in).
     /// Jobs with the same key do not run at the same time (they would fight over DerivedData),

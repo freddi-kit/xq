@@ -252,7 +252,7 @@ import Testing
                                Proc(pid: 250, ppid: 200, args: "/bin/zsh tools/uitest.sh"),
                                Proc(pid: 300, ppid: 250, args: "xq run"),
                                Proc(pid: 999, ppid: 1, args: "/bin/zsh other.sh")])
-        #expect(Scheduler.simsInUse(by: 1, wrapperPid: 300, state: s, procs: procs).sorted() == ["JOB", "SCRIPT"])
+        #expect(Scheduler.simsInUse(by: 1, roots: [300], state: s, procs: procs).sorted() == ["JOB", "SCRIPT"])
     }
 
     @Test func readsTheMachine() {
