@@ -49,10 +49,12 @@ public struct Snapshot: Sendable {
 
     public static func make(state: State, config: Config, procs: ProcTable, sims: [Sim], resources: Resources = .current(),
                             evaluatePolicy: Bool = true, now: Date = Date()) async -> Snapshot {
-        let foreign = procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(state), waiters: state.jobs.map(\.wrapperPid))
+        let foreign = procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(state), waiters: Scheduler.waiters(state))
         var inside: [Int: [Proc]] = [:]
         for j in state.running {
-            inside[j.id] = procs.descendants(of: j.wrapperPid).filter { $0.names.contains(where: config.watch.contains) }
+            var seen = Set<Int32>()
+            inside[j.id] = j.roots.flatMap { procs.descendants(of: $0) }
+                .filter { seen.insert($0.pid).inserted && $0.names.contains(where: config.watch.contains) }
         }
         var policy = Policy.Outcome.builtin
         let head = state.waiting.first

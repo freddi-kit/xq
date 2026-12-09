@@ -77,8 +77,12 @@ public enum Scheduler {
         }
     }
 
-    /// The xq run processes of running jobs (their descendants are inside xq)
-    public static func managedRoots(_ s: State) -> [Int32] { s.running.map(\.wrapperPid) }
+    /// The processes of running jobs whose descendants are inside xq (Job.roots)
+    public static func managedRoots(_ s: State) -> [Int32] { s.running.flatMap(\.roots) }
+
+    /// The processes that wait in xq or run inside it: a script above one of them is respecting the queue
+    /// (ProcTable.foreign)
+    public static func waiters(_ s: State) -> [Int32] { s.jobs.flatMap { [$0.wrapperPid] + $0.inside } }
 
     /// Cleanup: removes jobs whose xq run (or, for a take, owner) has died, takes that ran out of time, and leases that
     /// have expired or whose job is gone. Returns the removed jobs.
@@ -104,6 +108,15 @@ public enum Scheduler {
             s.record(j, status: Format.timeRanOut, at: now)
         }
         s.jobs.removeAll { j in expired.contains { $0.id == j.id } }
+        // An xq run inside a take that died without taking itself out (a real table asks the kernel too, so one that
+        // started after the table was taken is kept)
+        for i in s.jobs.indices where !s.jobs[i].inside.isEmpty {
+            let gone = s.jobs[i].inside.filter { known && procs.dead($0) }
+            if gone.isEmpty { continue }
+            s.jobs[i].inside.removeAll(where: gone.contains)
+            let id = s.jobs[i].id
+            Log.tidy.notice("#\(id, privacy: .public): xq run pids \(gone.map(String.init).joined(separator: " "), privacy: .public) inside it are gone")
+        }
         let ids = Set(s.jobs.map(\.id))
         var stale: [(Lease, String)] = []
         s.leases.removeAll { l in
@@ -135,7 +148,7 @@ public enum Scheduler {
         // A hold keeps the job (and those behind it) waiting until it is admitted or released
         if let d = job.decision, d.kind == .hold { return .held(id, d) }
         let running = s.running
-        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: s.jobs.map(\.wrapperPid))
+        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
         // Outside xq, a script and the xcodebuild inside it count as one
         let foreignRoots = procs.roots(of: foreign)
         if let j = running.first(where: \.solo) { return .solo(j) }
@@ -246,21 +259,28 @@ public enum Scheduler {
 
     /// Cores currently used by builds and simulators (xq jobs, watched processes outside xq, booted simulators)
     public static func buildCores(state s: State, procs: ProcTable, foreignRoots: [Proc]) -> Double {
-        procs.buildCores(roots: s.running.map(\.wrapperPid) + foreignRoots.map(\.pid))
+        procs.buildCores(roots: managedRoots(s) + foreignRoots.map(\.pid))
     }
 
     /// Cores currently used by jobs running inside xq (descendants and processes inside borrowed simulators)
     public static func ownCores(state s: State, procs: ProcTable) -> Double {
         s.running.reduce(0) { sum, j in
-            sum + procs.usage(of: j.wrapperPid, sims: simsInUse(by: j.id, wrapperPid: j.wrapperPid, state: s, procs: procs),
-                              footprint: { _ in nil }).cores
+            sum + procs.usage(of: j.roots, sims: simsInUse(by: j, state: s, procs: procs), footprint: { _ in nil }).cores
         }
     }
 
+    /// Simulators used by a running job (Job.roots)
+    public static func simsInUse(by job: Job, state s: State, procs: ProcTable) -> [String] {
+        // The agent process above an MCP take is shared with other agents: its leases are not this turn's
+        let shared = job.agentTake ? Set(procs.ancestors(of: job.wrapperPid)) : []
+        return simsInUse(by: job.id, roots: job.roots, excluding: shared, state: s, procs: procs)
+    }
+
     /// Simulators used by a job: the job's leases (xq run --sim), plus those borrowed with sim take --owner
-    /// by the script that started the job (an ancestor of xq run)
-    public static func simsInUse(by id: Int, wrapperPid: Int32, state s: State, procs: ProcTable) -> [String] {
-        let up = Set(procs.ancestors(of: wrapperPid))
+    /// by the script that started the job (an ancestor of one of its roots, other than those in excluding)
+    public static func simsInUse(by id: Int, roots: [Int32], excluding: Set<Int32> = [], state s: State,
+                                 procs: ProcTable) -> [String] {
+        let up = Set(roots.flatMap { procs.ancestors(of: $0) }).subtracting(excluding)
         var out: [String] = []
         for l in s.leases where l.jobId == id || l.ownerPid.map(up.contains) == true {
             if !out.contains(l.udid) { out.append(l.udid) }
@@ -302,7 +322,7 @@ public enum Scheduler {
             return "this simulator is never used (neverUse in config.json)"
         }
         if let l = s.leases.first(where: { $0.udid == udid }) { return "lent to \(l.label)" }
-        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: s.jobs.map(\.wrapperPid))
+        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
         if let p = Sims.usedBy(foreign, sims: sims)[udid] { return "in use by \(p.displayName) pid \(p.pid) outside xq" }
         return nil
     }

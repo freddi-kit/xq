@@ -5,6 +5,23 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- The MCP tools `take` and `give` work by job number, since several agents may share one `xq mcp` (subagents of one
+  Claude Code session share it and its parent process). `take` has a new argument `job`: keep waiting for that turn,
+  or get it back; a turn of another process is refused. Without `job`, `take` returns the turn of the same process
+  with the same `label`, and otherwise queues a new one, never a turn with another label. `give` needs `job`.
+- A turn taken with the MCP tool `take` no longer holds everything under the agent's process. An `xq run` is inside
+  it only when started with `XQ_JOB_ID` set to the turn's number (`XQ_JOB_ID=12 xq run -- xcodebuild ...`); a plain
+  `xq run` from the agent waits in the queue, and says which agent turns are held above it. `XQ_JOB_ID` naming a
+  turn taken with `xq take` works the same way.
+
+### Fixed
+- While one agent held an MCP turn, another agent of the same Claude Code session got that turn from `take` (and
+  gave it back with `give`), its `xq run` jumped the queue as if inside the turn, its `xcodebuild` run without xq was
+  not counted as running outside xq, and the CPU of the whole session was counted as the turn's. In the state file,
+  such a take has `agentTake: true`, and the `xq run` processes inside it are listed in `inside`; a dead one is
+  cleaned up.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

@@ -15,7 +15,9 @@ struct RunCommand: AsyncParsableCommand {
             exclusiveDerivedData set to false in the config, tests (jobs with --sim, `xcodebuild test`) may share one too.
 
             The command gets DEVELOPER_DIR (the chosen Xcode), XQ_JOB_ID, XQ_SIM_UDID and XQ_SIM_UDIDS. \
-            An `xq run` inside another job's command runs right away, so it is safe to use inside scripts.
+            An `xq run` inside another job's command runs right away, so it is safe to use inside scripts. So does \
+            one under the shell that holds a turn (xq take), and one started with XQ_JOB_ID set to a turn that is \
+            held (an agent's turn taken with the MCP tool take: XQ_JOB_ID=12 xq run -- xcodebuild ...).
 
             Examples:
               xq run --label "app tests" --sim "iPhone 17e" -- xcodebuild -scheme App -destination id=$XQ_SIM_UDID test
@@ -82,8 +84,9 @@ struct RunCommand: AsyncParsableCommand {
         let config = Store.config()
         let runner = Runner()
 
-        // an xq run inside a job's command: the turn has already come
-        if let parent = env["XQ_JOB_ID"].flatMap(Int.init), Store.readState().running.contains(where: { $0.id == parent }) {
+        // an xq run inside a job's command: the turn has already come. XQ_JOB_ID naming a take is handled below
+        let named = env["XQ_JOB_ID"].flatMap(Int.init).flatMap { id in Store.readState().running.first { $0.id == id } }
+        if let parent = named?.id, named?.isTake == false {
             say("inside #\(parent), running without waiting")
             Log.queue.info("inside #\(parent, privacy: .public), running \(Format.command(argv), privacy: .public) without waiting")
             throw ExitCode(await spawn(argv, env: env, nice: 0, runner: runner))
@@ -105,11 +108,12 @@ struct RunCommand: AsyncParsableCommand {
         }
         let lab = label ?? defaultLabel(argv)
 
-        // an xq run under the owner of a take (xq take in this shell, or an agent that took a turn): the turn has
-        // already come. Its simulators are the take's
+        // an xq run inside a take: XQ_JOB_ID names it (an agent's turn from the MCP tool take, which is found no
+        // other way), or this shell holds it (xq take). The turn has already come. Its simulators are the take's
         let before = Store.readState()
-        if before.running.contains(where: \.isTake),
-           let take = Turn.enclosing(getpid(), state: before, procs: await ProcTable.current()) {
+        let table = before.running.contains(where: \.isTake) ? await ProcTable.current() : ProcTable([])
+        let namedTake = named.flatMap { n in before.running.first { $0.id == n.id && $0.isTake } }
+        if let take = namedTake ?? Turn.enclosing(getpid(), state: before, procs: table) {
             if let u = udids.first(where: { !take.sims.contains($0) }) {
                 let name = sims.first { $0.udid == u }?.name ?? u
                 fail("inside #\(take.id) \(take.label), which did not take \(name): give the turn back and take it with that simulator", code: 1)
@@ -124,7 +128,25 @@ struct RunCommand: AsyncParsableCommand {
                 childEnv["XQ_SIM_UDID"] = first
                 childEnv["XQ_SIM_UDIDS"] = use.joined(separator: ",")
             }
-            throw ExitCode(await spawn(argv, env: childEnv, nice: noNice ? 0 : config.nice, runner: runner))
+            // Counted as the take's while it runs, so its xcodebuild is not taken for one outside xq. If this
+            // process is killed, tidy takes it out
+            let me = getpid()
+            update { s in
+                if let i = s.jobs.firstIndex(where: { $0.id == take.id && $0.phase == .running }), !s.jobs[i].inside.contains(me) {
+                    s.jobs[i].inside.append(me)
+                }
+            }
+            let status = await spawn(argv, env: childEnv, nice: noNice ? 0 : config.nice, runner: runner)
+            update { s in
+                if let i = s.jobs.firstIndex(where: { $0.id == take.id }) { s.jobs[i].inside.removeAll { $0 == me } }
+            }
+            throw ExitCode(status)
+        }
+        // An agent's turn above this process is not entered without XQ_JOB_ID: the agent's process may run other
+        // agents too. Say so, in case it is this agent's
+        for t in Turn.agentTakes(above: getpid(), state: before, procs: table) {
+            say("#\(t.id) \(t.label) is an agent's turn held above this shell; this job waits in the queue. "
+                + "If that turn is yours, run inside it with XQ_JOB_ID=\(t.id) xq run ...")
         }
 
         let cwd = FileManager.default.currentDirectoryPath
@@ -194,7 +216,7 @@ struct RunCommand: AsyncParsableCommand {
                 // also count apps in simulators the script borrowed itself (sim take in uitest.sh and the like)
                 let table = await ProcTable.current()
                 let me = ProcessInfo.processInfo.processIdentifier
-                let sims = Array(Set(udids + Scheduler.simsInUse(by: id, wrapperPid: me, state: Store.readState(), procs: table)))
+                let sims = Array(Set(udids + Scheduler.simsInUse(by: id, roots: [me], state: Store.readState(), procs: table)))
                 let u = table.usage(of: pid, sims: sims)
                 Log.usage.debug("""
                     #\(id, privacy: .public): \(u.cores, format: .fixed(precision: 2), privacy: .public) cores, \

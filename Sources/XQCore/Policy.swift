@@ -170,7 +170,7 @@ public enum Policy {
     public static func context(job: Job?, state s: State, procs: ProcTable, config c: Config, resources r: Resources,
                                builtin: Scheduler.Blocker?, now: Date = Date()) -> [String: Any] {
         let e = Planner.estimate(for: job, history: s.history, config: c, resources: r)
-        let foreign = procs.foreign(watch: c.watch, managedRoots: Scheduler.managedRoots(s), waiters: s.jobs.map(\.wrapperPid))
+        let foreign = procs.foreign(watch: c.watch, managedRoots: Scheduler.managedRoots(s), waiters: Scheduler.waiters(s))
         let roots = procs.roots(of: foreign)
         let running: [[String: Any]] = s.running.map { j in
             ["id": j.id, "label": j.label, "project": j.project, "sims": j.sims,

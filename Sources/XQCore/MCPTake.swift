@@ -7,19 +7,28 @@ import os
 ///
 /// The take waits in the same queue as xq run. This server is its waiter, and keeps it moving between tool calls
 /// too (moveTakes), so the queue never stalls on an agent that has not called again yet. Once it starts, the turn
-/// belongs to the agent (Turn.agentOwner): it ends with give, when the agent exits, or after `minutes`
+/// belongs to the agent's process (Turn.agentOwner): it ends with give, when that process exits, or after `minutes`.
+///
+/// One server may serve several agents at once (subagents of one session share it and its parent process), so
+/// neither the processes nor the server tell whose turn it is. Each turn is known by its job number, and by its
+/// label until the agent has the number
 extension XQMCP {
     static let takeTool = Tool(name: "take", description: """
         Take a turn in the queue before work that `xq run` cannot wrap: building, testing or running an app through \
         Xcode (for example Xcode's MCP tools BuildProject, RunAllTests, RunSomeTests, RunProject and device \
         interaction), or several builds and tests in a row. Waits in the same first-come, first-served queue as \
         `xq run`, then holds one slot, and the simulators you name (booted), until you call give, until this agent \
-        exits, or after `minutes`. While you hold it, `xq run` from this session starts at once. If the turn has not \
-        come within `wait` seconds, the answer says why it waits; your place is kept and the turn starts as soon as \
-        it may, so call take again to keep waiting. Calling take while you hold a turn returns that turn.
+        exits, or after `minutes`. Several agents (subagents, for example) may share this server, so a turn is known \
+        by its job number: keep the number from the answer. If the turn has not come within `wait` seconds, the \
+        answer says why it waits; your place is kept and the turn starts as soon as it may, so call take again with \
+        `job` to keep waiting. Commands you run from a shell are inside the turn only with XQ_JOB_ID set to its \
+        number (`XQ_JOB_ID=12 xq run -- xcodebuild ...`); a plain `xq run` waits in the queue like any other job. \
+        Without `job`, take returns the turn of this agent's process with the same label, if there is one, and \
+        otherwise queues a new one, so give a label of your own.
         """,
         inputSchema: schema([
             "label": ["type": "string", "description": "What the turn is for (shown to others). Default: \"an agent (MCP) in <folder>\"."],
+            "job": ["type": "integer", "description": "The job number of a turn you took with take: keep waiting for it, or get it back."],
             "simulators": ["type": "array", "items": ["type": "string"],
                            "description": "Simulators to borrow with the turn, by name (such as \"iPhone 17e\") or UDID."],
             "minutes": ["type": "integer", "description": "The most minutes to keep the turn. Default: leaseMinutes in the config (60)."],
@@ -28,10 +37,11 @@ extension XQMCP {
 
     static let giveTool = Tool(name: "give", description: """
         Give back the turn taken with take, and its simulators, as soon as the work is done (also when it failed), \
-        so the next job can start. Without `job`, gives back every turn this agent holds or waits for. Only this \
-        agent's turns can be given back.
+        so the next job can start. Give the job number that take returned: several agents may share this server, \
+        so give never guesses which turn is yours. Only turns taken through this agent's process can be given back.
         """,
-        inputSchema: schema(["job": ["type": "integer", "description": "The job number of the turn. Default: all of this agent's."]]),
+        inputSchema: schema(["job": ["type": "integer", "description": "The job number of the turn (from take)."]],
+                            required: ["job"]),
         annotations: steering)
 
     /// Takes this server waits for, with what they need to start
@@ -88,14 +98,23 @@ extension XQMCP {
 
     static func take(_ a: Arguments) async throws -> Answer {
         let owner = Turn.agentOwner, me = getpid()
-        let mine = Turn.takes(owner: owner, waiter: me, in: Store.readState())
-        if let held = mine.first(where: { $0.phase == .running }) {
-            return taken(held, sims: await Turn.bootSims(of: held), already: true)
-        }
+        let mine = Turn.takes(owner: owner, waiter: me, in: Store.readState()).filter(\.agentTake)
+        let cwd = FileManager.default.currentDirectoryPath
+        let label = a.string("label") ?? "an agent (MCP) in \((cwd as NSString).lastPathComponent)"
         let wait = min(max(a.int("wait") ?? 60, 0), 600)
         var job: Job
-        if let waiting = mine.first(where: { $0.phase == .waiting }), await PendingTakes.shared.item(waiting.id) != nil {
-            job = waiting
+        if let id = try a.optionalJob() {
+            // Another agent's turn, or a job that is not a turn, is never handed out
+            guard let found = mine.first(where: { $0.id == id }) else {
+                let exists = Store.readState().jobs.contains { $0.id == id }
+                throw ToolError(exists ? "#\(id) is not a turn taken through this agent's process (see status); call take without job to queue one"
+                                       : "#\(id) is no longer in the queue (given back, timed out or cancelled); call take without job to queue a new turn")
+            }
+            job = found
+        } else if let same = mine.first(where: { $0.label == label && $0.phase == .running })
+                    ?? mine.first(where: { $0.label == label }) {
+            // The same agent calling again before it kept the number. A turn with another label is someone else's
+            job = same
         } else {
             let config = Store.config()
             let minutes = a.int("minutes") ?? config.leaseMinutes
@@ -119,10 +138,16 @@ extension XQMCP {
                     }
                 }
             }
-            let cwd = FileManager.default.currentDirectoryPath
-            let label = a.string("label") ?? "an agent (MCP) in \((cwd as NSString).lastPathComponent)"
-            job = try Turn.enqueue(label: label, cwd: cwd, sims: udids, waiter: me)
+            job = try Turn.enqueue(label: label, cwd: cwd, sims: udids, waiter: me, agent: true)
             await PendingTakes.shared.add(job.id, .init(sims: sims, hold: .init(owner: owner, minutes: minutes)))
+        }
+        if job.phase == .running { return taken(job, sims: await Turn.bootSims(of: job), already: true) }
+        if await PendingTakes.shared.item(job.id) == nil {
+            // Queued by this server but no longer moved along (cannot happen while the server runs): move it again
+            let all = await Sims.list()
+            let minutes = a.int("minutes") ?? Store.config().leaseMinutes
+            await PendingTakes.shared.add(job.id, .init(sims: job.sims.compactMap { u in all.first { $0.udid == u } },
+                                                        hold: .init(owner: owner, minutes: max(1, minutes))))
         }
         let deadline = Date().addingTimeInterval(Double(wait))
         var why: Scheduler.Blocker?
@@ -144,7 +169,8 @@ extension XQMCP {
         if let why { json["blocker"] = blockerJSON(why, job: job) }
         let text = "#\(job.id) \(job.label) waits" + (position.map { " (place \($0) of \(st.waiting.count))" } ?? "")
             + (why.map { ": \($0.text)" } ?? "")
-            + ". Your place is kept and the turn starts as soon as it may; call take again to keep waiting, or give to withdraw."
+            + ". Your place is kept and the turn starts as soon as it may; call take with job: \(job.id) to keep waiting, "
+            + "or give with job: \(job.id) to withdraw."
         return Answer(text: text, json: json)
     }
 
@@ -152,7 +178,11 @@ extension XQMCP {
         let until = job.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
         var lines = [(already ? "You already hold the turn" : "You hold the turn") + ": #\(job.id) \(job.label)\(until)."]
         for s in sims { lines.append("Simulator \(s.name) (\(s.os)): \(s.udid)") }
-        lines.append("Build, test and run now; `xq run` from this session starts at once. Call give when done.")
+        lines.append("""
+            Build, test and run now. Commands you run from a shell are inside the turn only with XQ_JOB_ID=\(job.id) \
+            (for example `XQ_JOB_ID=\(job.id) xq run -- xcodebuild ...`); a plain `xq run` waits in the queue. \
+            When done, call give with job: \(job.id).
+            """)
         var json: [String: Any] = ["taken": true, "already": already, "job": jobJSON(job),
                                    "simulators": sims.map { ["name": $0.name, "udid": $0.udid, "os": $0.os] }]
         if let u = job.until { json["until"] = iso(u) }
@@ -160,22 +190,16 @@ extension XQMCP {
     }
 
     static func give(_ a: Arguments) async throws -> Answer {
-        let mine = Turn.takes(owner: Turn.agentOwner, waiter: getpid(), in: Store.readState()).map(\.id)
-        let ids: [Int]
-        if let id = try a.optionalJob() {
-            // Someone else's turn is theirs to give back (cancel takes it back, with care)
-            guard mine.contains(id) else { throw ToolError("#\(id) is not a turn this agent took (see status)") }
-            ids = [id]
-        } else {
-            guard !mine.isEmpty else { throw ToolError("this agent holds no turn (see status)") }
-            ids = mine
+        // Without a number, "this agent's turns" would be every turn of the agents sharing this server
+        guard let id = try a.optionalJob() else {
+            throw ToolError("give the job number of your turn (job: <number>, as take returned it; see status)")
         }
-        var given: [Job] = []
-        for id in ids {
-            given.append(try Turn.give(id, by: by))
-            await PendingTakes.shared.remove(id)
-        }
-        let text = given.map { "gave back #\($0.id) \($0.label)" + ($0.sims.isEmpty ? "" : " and its simulators") }.joined(separator: "\n")
-        return Answer(text: text, json: ["given": given.map { jobJSON($0) }])
+        let mine = Turn.takes(owner: Turn.agentOwner, waiter: getpid(), in: Store.readState()).filter(\.agentTake).map(\.id)
+        // Someone else's turn is theirs to give back (cancel takes it back, with care)
+        guard mine.contains(id) else { throw ToolError("#\(id) is not a turn taken through this agent's process (see status)") }
+        let job = try Turn.give(id, by: by)
+        await PendingTakes.shared.remove(id)
+        return Answer(text: "gave back #\(job.id) \(job.label)" + (job.sims.isEmpty ? "" : " and its simulators"),
+                      json: ["given": [jobJSON(job)]])
     }
 }

@@ -125,9 +125,16 @@ public struct ProcTable: Sendable {
     /// Summing RSS would count shared pages (simulator frameworks etc.) many times and come out far too large.
     /// RSS is used only for processes whose footprint cannot be read
     public func usage(of root: Int32, sims: [String], footprint: (Int32) -> UInt64? = Memory.footprint) -> (cores: Double, gb: Double) {
+        usage(of: [root], sims: sims, footprint: footprint)
+    }
+
+    /// The same for several roots (a take with several xq runs inside it); a process under two of them counts once
+    public func usage(of roots: [Int32], sims: [String], footprint: (Int32) -> UInt64? = Memory.footprint) -> (cores: Double, gb: Double) {
         var set: [Int32: Proc] = [:]
-        if let r = procs.first(where: { $0.pid == root }) { set[r.pid] = r }
-        for p in descendants(of: root) { set[p.pid] = p }
+        for root in roots {
+            if let r = procs.first(where: { $0.pid == root }) { set[r.pid] = r }
+            for p in descendants(of: root) { set[p.pid] = p }
+        }
         // Simulators: the launchd_sim for that UDID and its descendants
         for s in procs where s.command == "launchd_sim" && sims.contains(where: { s.args.localizedCaseInsensitiveContains($0) }) {
             set[s.pid] = s
