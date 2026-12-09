@@ -48,6 +48,8 @@ final class Runner: @unchecked Sendable {
     /// pid of the running command (nil when it has finished)
     private var child: Int32?
     var jobId = 0
+    /// While still waiting, a signal calls this instead of withdrawing the job jobId (xq sim take: get out of line)
+    var withdraw: (@Sendable () -> Void)?
     var sources: [DispatchSourceSignal] = []
 
     var childPid: Int32? {
@@ -86,7 +88,11 @@ final class Runner: @unchecked Sendable {
             return
         }
         Log.queue.notice("#\(id, privacy: .public): signal \(sig, privacy: .public) while waiting, withdrawing")
-        update { Scheduler.finish(jobId, status: nil, in: &$0) }
+        if let withdraw {
+            withdraw()
+        } else {
+            update { Scheduler.finish(jobId, status: nil, in: &$0) }
+        }
         say("withdrew #\(jobId)")
         exit(128 + sig)
     }

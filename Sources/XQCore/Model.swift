@@ -88,6 +88,35 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var agentTake = false
     /// For a take: the xq run processes running inside it (started with XQ_JOB_ID set to the take's number)
     public var inside: [Int32] = []
+    /// Borrowed every simulator (--sim all): they are not booted
+    public var allSims = false
+    /// What xq run noted about the job's simulators (Note.Kind), as it said them on standard error. xq status and
+    /// the MCP tools show them too
+    public var notes: [Note] = []
+
+    public struct Note: Codable, Equatable, Sendable {
+        /// simUnknown: xq cannot tell which simulators the command uses, so none is borrowed. simHeld: one is
+        /// already lent to the shell or a process above it, and used as it is. simLent: one is lent to someone
+        /// else, so the job waits for it. simNeverLent: one is in neverUse, so it is not borrowed
+        public var kind: String
+        public var text: String
+
+        public init(_ kind: String, _ text: String) {
+            self.kind = kind
+            self.text = text
+        }
+
+        /// "note simUnknown: <text>", as xq run and xq status print it
+        public var line: String { "note \(kind): \(text)" }
+
+        /// A simulator already lent to the caller (Turn.loansAbove), which user ("job", "turn", "command") uses as it is
+        public static func held(_ l: Lease, by user: String) -> Note {
+            Note("simHeld", "\(l.name) is already yours (lent to \(l.holder)), so the \(user) uses it as it is")
+        }
+    }
+
+    /// xq cannot tell which simulators the command uses (a note simUnknown)
+    public var simsUnknown: Bool { notes.contains { $0.kind == "simUnknown" } }
 
     public init(id: Int, label: String, cwd: String, argv: [String], wrapperPid: Int32, sims: [String],
                 xcode: Xcode? = nil, created: Date = Date()) {
@@ -128,6 +157,8 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         until = try? c.decodeIfPresent(Date.self, forKey: .until)
         agentTake = try c.decodeIfPresent(Bool.self, forKey: .agentTake) ?? false
         inside = try c.decodeIfPresent([Int32].self, forKey: .inside) ?? []
+        allSims = try c.decodeIfPresent(Bool.self, forKey: .allSims) ?? false
+        notes = (try? c.decodeIfPresent([Note].self, forKey: .notes)) ?? []
     }
 
     public var admitted: Bool { decision?.kind == .admit }
@@ -180,11 +211,19 @@ public struct Lease: Codable, Equatable, Sendable {
     /// Treated as returned after this time (for xq sim take)
     public var until: Date?
     public var since: Date
-    /// Treated as returned once this process exits (xq sim take --owner; nothing is left behind if the script is killed)
+    /// Treated as returned once this process exits (xq sim take --owner, or the agent for the MCP tool sim_take;
+    /// nothing is left behind if the script is killed)
     public var ownerPid: Int32?
+    /// The number it got while it waited (xq sim take, the MCP tool sim_take)
+    public var id: Int?
+    /// Borrowed with the MCP tool sim_take: ownerPid is the agent's process
+    public var agent = false
+    /// The shell that ran xq sim take (its parent). A loan without an owner is still that shell's: a job started
+    /// under it uses the simulator as it is instead of waiting for the loan
+    public var taker: Int32?
 
     public init(udid: String, name: String, label: String, jobId: Int? = nil, until: Date? = nil, since: Date = Date(),
-                ownerPid: Int32? = nil) {
+                ownerPid: Int32? = nil, id: Int? = nil, agent: Bool = false, taker: Int32? = nil) {
         self.udid = udid
         self.name = name
         self.label = label
@@ -192,6 +231,62 @@ public struct Lease: Codable, Equatable, Sendable {
         self.until = until
         self.since = since
         self.ownerPid = ownerPid
+        self.id = id
+        self.agent = agent
+        self.taker = taker
+    }
+
+    /// Who has it, as people see it: "#13 label" for one borrowed with a number, the label otherwise (a job's lease
+    /// already reads "#12 label")
+    public var holder: String { id.map { "#\($0) \(label)" } ?? label }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        udid = try c.decode(String.self, forKey: .udid)
+        name = try c.decode(String.self, forKey: .name)
+        label = try c.decode(String.self, forKey: .label)
+        jobId = try c.decodeIfPresent(Int.self, forKey: .jobId)
+        until = try c.decodeIfPresent(Date.self, forKey: .until)
+        since = try c.decode(Date.self, forKey: .since)
+        ownerPid = try c.decodeIfPresent(Int32.self, forKey: .ownerPid)
+        id = try c.decodeIfPresent(Int.self, forKey: .id)
+        agent = try c.decodeIfPresent(Bool.self, forKey: .agent) ?? false
+        taker = try c.decodeIfPresent(Int32.self, forKey: .taker)
+    }
+}
+
+/// Someone waiting to borrow a simulator (xq sim take, the MCP tool sim_take). Each simulator has its own line,
+/// apart from the queue of jobs: waits for it are served in the order they came, and a job that needs it and came
+/// earlier goes first. Once lent, the wait becomes a Lease with the same number
+public struct SimWait: Codable, Equatable, Sendable {
+    /// A number from the same counter as jobs
+    public var id: Int
+    public var udid: String
+    public var name: String
+    public var label: String
+    /// The process that waits (xq sim take, or the MCP server). The wait is dropped when it exits
+    public var waiter: Int32
+    /// The lease's ownerPid once lent
+    public var owner: Int32?
+    public var minutes: Int
+    public var since: Date
+    /// Made by the MCP tool sim_take
+    public var agent = false
+    /// The lease's taker once lent (the shell that ran xq sim take)
+    public var taker: Int32?
+
+    public init(id: Int, udid: String, name: String, label: String, waiter: Int32, owner: Int32?, minutes: Int,
+                since: Date = Date(), agent: Bool = false, taker: Int32? = nil) {
+        self.id = id
+        self.udid = udid
+        self.name = name
+        self.label = label
+        self.waiter = waiter
+        self.owner = owner
+        self.minutes = minutes
+        self.since = since
+        self.agent = agent
+        self.taker = taker
     }
 }
 
@@ -218,12 +313,17 @@ public struct State: Codable, Equatable, Sendable {
     public var nextId = 1
     public var jobs: [Job] = []
     public var leases: [Lease] = []
+    /// Waits to borrow a simulator, in the order they came
+    public var simWaits: [SimWait] = []
+    /// The numbers of the last waits given up on purpose (Lending.cancel), so that their waiters stop
+    public var withdrawn: [Int] = []
+    public static let withdrawnLimit = 50
     public var history: [Done] = []
     /// For booted but unused simulators, when they became unused (per UDID).
     /// Stored in idle.json rather than state.json (an older xq rewriting state.json would drop fields it doesn't know)
     public var simIdleSince: [String: Date] = [:]
 
-    enum CodingKeys: String, CodingKey { case nextId, jobs, leases, history }
+    enum CodingKeys: String, CodingKey { case nextId, jobs, leases, simWaits, withdrawn, history }
 
     public init() {}
 
@@ -257,6 +357,8 @@ public struct State: Codable, Equatable, Sendable {
         nextId = try c.decodeIfPresent(Int.self, forKey: .nextId) ?? 1
         jobs = try c.decodeIfPresent([Job].self, forKey: .jobs) ?? []
         leases = try c.decodeIfPresent([Lease].self, forKey: .leases) ?? []
+        simWaits = try c.decodeIfPresent([SimWait].self, forKey: .simWaits) ?? []
+        withdrawn = try c.decodeIfPresent([Int].self, forKey: .withdrawn) ?? []
         history = try c.decodeIfPresent([Done].self, forKey: .history) ?? []
     }
 
@@ -385,5 +487,12 @@ public enum XcodeAction {
     /// Other tests may only when exclusiveDerivedData is off (two tests that build at once can collide on the build database)
     static func mayShare(_ aReads: Bool, _ aTest: Bool, _ bReads: Bool, _ bTest: Bool, exclusive: Bool) -> Bool {
         (aReads && bReads) || (!exclusive && aTest && bTest)
+    }
+}
+
+extension Config {
+    /// Whether a simulator is in neverUse (UDIDs compared without case)
+    public func neverLends(_ udid: String) -> Bool {
+        neverUse.contains { $0.caseInsensitiveCompare(udid) == .orderedSame }
     }
 }

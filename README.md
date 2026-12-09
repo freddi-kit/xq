@@ -31,8 +31,10 @@ each simulator to one job at a time and shuts down the ones nobody uses.
   starts next.
 - **Turns for work outside `xq run`.** `xq take` (or the MCP tool `take`) waits in the same queue and holds a turn
   without a command, for building and testing in Xcode, Xcode's MCP tools, or several commands in a row.
-- **Simulator leases.** `xq run --sim "iPhone 17e"` or `xq sim take` lends a simulator to one job at a time and boots it
-  if needed. Simulators nobody has borrowed shut down after a few minutes.
+- **Simulator leases.** A job borrows the simulators its `xcodebuild -destination` names, or the ones given with
+  `xq run --sim "iPhone 17e"`, and `xq sim take` borrows one by hand. Each simulator is lent to one job at a time and
+  booted if needed. Borrowing one by hand waits in that simulator's own line, not behind builds. Simulators nobody
+  has borrowed shut down after a few minutes.
 - **Project-aware.** Jobs that would write the same DerivedData never overlap. Already-built tests
   (`test-without-building`) can share it. With `exclusiveDerivedData: false`, other test jobs can share it too (see
   [Configuration](docs/configuration.md#queue)).
@@ -72,35 +74,46 @@ Remove everything with `./uninstall.sh` (with the same `PREFIX`, if you installe
 # Wait for a turn, then run (with nice 10)
 xq run --label "MyApp build" -- xcodebuild -scheme MyApp build
 
-# Borrow simulators for the length of the job (the command gets XQ_SIM_UDID / XQ_SIM_UDIDS)
-xq run --sim "iPhone 17e" --label "MyApp UI tests" -- \
+# Borrows the simulator that -destination names for the length of the job
+xq run --label "MyApp UI tests" -- \
   xcodebuild -scheme MyApp -destination "platform=iOS Simulator,name=iPhone 17e" test
+
+# A script: name its simulators with --sim (the command gets XQ_SIM_UDID / XQ_SIM_UDIDS)
+xq run --sim "iPhone 17e" --label "MyApp UI tests" -- scripts/uitest.sh "iPhone 17e"
+
+xq sim take "iPhone 17e"   # borrow a simulator by hand: prints its UDID (and its number, say #13, on stderr)
+xq sim give 13             # return it by that number, or by its name
 
 xq status     # what is running, waiting and borrowed (same as the menu bar)
 xq wait       # block until everything is done
 ```
 
-Nested calls are fine. An `xq run` inside another `xq run` starts at once, so a script can use xq for its own steps
-and still be run through xq itself.
+Nested calls are fine. An `xq run` inside another `xq run` starts at once (also when a script cleared
+`XQ_JOB_ID`, for example with `env -i`), so a script can use xq for its own steps and still be run through xq
+itself. xq never makes a process wait for the job or turn it runs inside, or for a simulator loan that is already
+yours (taken by this shell or a process above it, or named by `XQ_JOB_ID`): `xq run`, `xq sim take` and
+`xq take --sim` use such a simulator as it is (`note simHeld`), and `xq take` or `xq wait` inside a job fails at once
+and says why (see
+[Nothing waits for itself](docs/how-it-works.md#nothing-waits-for-itself)).
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `xq run [options] -- <command>` | Wait for a turn, then run the command. Options: `--label`, `--sim <name or UDID>` (repeatable), `--xcode <path or version>`, `--front`, `--solo`, `--cores`, `--mem`, `--no-nice`, `--no-boot` |
-| `xq take [--label L] [--sim <name or UDID>] [--minutes M] [--owner PID] [--no-boot]` | Wait for a turn and hold it, and the simulators, without a command. Prints the job number (see [below](#working-in-xcode)) |
-| `xq give [N]` | Give back a turn taken with `xq take` (default: the one held by this shell) |
+| `xq run [options] -- <command>` | Wait for a turn, then run the command. Options: `--label`, `--sim <simulator>` (repeatable, or `all`), `--no-auto-sim`, `--xcode <path or version>`, `--front`, `--solo`, `--cores`, `--mem`, `--no-nice`, `--no-boot` |
+| `xq take [--label L] [--sim <simulator>] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Wait for a turn and hold it, and the simulators (`--sim all` for every one, none booted), without a command. Prints the job number (see [below](#working-in-xcode)). `--no-wait` fails at once if the turn cannot start now |
+| `xq give [N] [--force]` | Give back your own turn taken with `xq take` (default: the one held by this shell). `--force` for someone else's |
 | `xq guide` | How an agent (or you) should work through xq, in Markdown; the MCP tool `guide` returns the same |
 | `xq status` (`st`) | Running and waiting jobs, the machine, simulators, recent jobs |
-| `xq wait [--job N]` | Wait until everything (or job N) is done, including `xcodebuild` outside xq |
-| `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please) |
+| `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
+| `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please). A turn is taken back without a signal |
 | `xq front N` | Move a waiting job to the front of the queue |
 | `xq admit N [--reason R]` | Let a waiting job start without the room check (see [Admit and hold](docs/policies.md#admit-and-hold)) |
 | `xq hold N --reason R` | Keep a waiting job waiting, with a reason, until `xq admit` or `xq release` |
 | `xq release N` | Clear an admit or a hold |
 | `xq sim list` | All simulators and who has them |
-| `xq sim take <sim> [--minutes M] [--wait] [--owner PID]` | Borrow a simulator by hand (recording, manual testing). Prints the UDID |
-| `xq sim give <sim>` | Return it |
+| `xq sim take <simulator> [--label L] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Borrow a simulator by hand (recording, manual testing). Waits in the simulator's own line (`--no-wait` fails instead), then prints the UDID, and its number on stderr |
+| `xq sim give <number or simulator> [--force]` | Return one you borrowed, or withdraw your wait for one, by the number `xq sim take` printed or by the simulator (`--force` for one a job or someone else holds or waits for) |
 | `xq sim idle` / `xq sim tidy [--yes]` | Shut down unused simulators now |
 | `xq history [N]` | Finished jobs, how long they took, their CPU and memory, and the policy that let them in |
 | `xq xcode` | Which Xcode xq would use and why |
@@ -110,6 +123,39 @@ and still be run through xq itself.
 | `xq mcp` | An MCP server over stdio, for coding agents (see [below](#use-with-claude-code-and-other-agents)) |
 
 Run `xq help <command>` for every option.
+
+A `<simulator>` is found the same way everywhere, in the MCP tools too: by name (the newest OS wins if several share
+it), by UDID, or by the first characters of a UDID (at least 4, naming only one simulator), such as the 8 that
+`xq status` shows. `xq run --sim`, `xq take --sim` and the MCP tool `take` also accept `all`: every simulator but
+those in `neverUse`, none booted. Jobs, turns and simulator waits share one counter of numbers. A command that needs a job and is
+given another number says what that number is, for example
+`#13 is shots, waiting for the simulator iPhone 17e, not a job (withdraw it with xq sim give 13 or sim_give)`.
+
+### Simulators for a job
+
+A job borrows the simulators it uses, so that no other job or person uses them at the same time. Without `--sim`,
+`xq run` reads them from xcodebuild's `-destination`: `id=<UDID>`, or `name=` (with `OS=`, or the newest OS). Each
+`-destination` borrows one. Generic destinations (`generic/platform=iOS Simulator`), macOS and devices borrow
+nothing. When xq cannot tell, it borrows none and prints a note on stderr:
+
+```
+[xq] #12 MyApp UI tests: note simUnknown: uitest.sh is not xcodebuild, so xq cannot tell which simulators it uses and borrows none. If it uses one, run it with --sim "<name or UDID>" (or --sim all); --no-auto-sim hides this note
+```
+
+That happens for a script or fastlane, for `xcodebuild test` without `-destination`, and for a `-destination` that
+names no simulator of this Mac. Then give the simulators with `--sim` (repeatable), or `--sim all` for a job that may
+use any of them (all but `neverUse`, none booted). `--sim` always wins over `-destination`, and `--no-auto-sim` turns
+the reading and the note off.
+
+A simulator that is already yours is used as it is, not borrowed again, and the command still gets it in
+`XQ_SIM_UDID`: one that this shell or a process above it took with `xq sim take` (with or without `--owner`), or a
+loan whose number `XQ_JOB_ID` names (the only way to use an agent's `sim_take` loan). A simulator lent to someone
+else, from `-destination` or `--sim`, makes the job wait for it (`note simLent`, which says how to run inside the
+loan or give it back if it is yours).
+
+Every note has the shape `[xq] #N <label>: note <kind>: <text>`, where `#N` is the job, or the turn it runs inside,
+and `xq status` prints the same `note <kind>: <text>` under the job. The kinds are `simUnknown`, `simHeld`,
+`simLent`, `simNeverLent` and `simNotTaken`, so scripts and agents can look for them.
 
 ### Environment variables
 
@@ -125,8 +171,8 @@ xq sets these for the command it runs: `DEVELOPER_DIR`, `XQ_JOB_ID`, `XQ_SIM_UDI
 
 ## Using xq from a test script
 
-A typical UI test script builds once, then runs the tests on several simulators. Borrow each simulator before you
-boot or reshape it. With `--owner $$` the lease ends when the script exits, even if it is killed.
+A typical UI test script builds once, then runs the tests on several simulators. Each test job borrows the
+simulator its `-destination` names, and boots it if needed:
 
 ```zsh
 XQ=$(command -v xq || echo "$HOME/.local/bin/xq")
@@ -135,16 +181,33 @@ XQ=$(command -v xq || echo "$HOME/.local/bin/xq")
   xcodebuild -scheme MyApp -derivedDataPath build/dd build-for-testing
 
 for sim in "iPhone 17e" "iPad Pro 11-inch (M5)"; do
-  udid=$("$XQ" sim take "$sim" --wait --owner $$ --label "MyApp UI tests $sim")
   "$XQ" run --label "MyApp UI tests $sim" -- \
     xcodebuild -scheme MyApp -derivedDataPath build/dd \
-      -destination "platform=iOS Simulator,id=$udid" test-without-building &
+      -destination "platform=iOS Simulator,name=$sim" test-without-building &
 done
 wait
 ```
 
 The two `test-without-building` jobs share `build/dd`. They run side by side if the policy says the Mac has room,
 and one after the other if it does not.
+
+If the script also boots or reshapes a simulator outside `xq run`, borrow it first. `xq sim take` waits in the
+simulator's own line until it is yours (`--no-wait` fails at once instead), and with `--owner $$` the lease ends
+when the script exits, even if it is killed. A job started from the script then uses that simulator as it is,
+without borrowing it again:
+
+```zsh
+udid=$("$XQ" sim take "iPhone 17e" --owner $$ --label "MyApp UI tests")
+xcrun simctl ui "$udid" appearance dark
+"$XQ" run --label "MyApp UI tests" -- \
+  xcodebuild -scheme MyApp -derivedDataPath build/dd \
+    -destination "platform=iOS Simulator,id=$udid" test-without-building
+```
+
+The `xq run` says
+`note simHeld: iPhone 17e is already yours (lent to #10 MyApp UI tests), so the job uses it as it is`. A job the
+script queues does not wait behind someone else's job that waits for the script's simulator, as long as it does not
+use that simulator itself.
 
 A command's result (the status, a list, the UDID from `xq sim take`, a path) goes to stdout. Messages for you start
 with `[xq]` and go to stderr, so `udid=$(xq sim take "iPhone 17e")` gets only the UDID.
@@ -164,7 +227,11 @@ xq give                                               # done: the next job may s
 The turn ends with `xq give`, when its owner exits (by default the shell that ran `xq take`; in a script, pass
 `--owner $$`), or after `--minutes` (default `leaseMinutes`). While it is held, an `xq run` from that shell starts at
 once and gets the take's job number and simulators in `XQ_JOB_ID`, `XQ_SIM_UDID` and `XQ_SIM_UDIDS`, so a few
-commands in a row need only one turn. So does an `xq run` started elsewhere with `XQ_JOB_ID` set to the take's number. `Ctrl-C` while `xq take` waits withdraws it. See
+commands in a row need only one turn. So does an `xq run` started elsewhere with `XQ_JOB_ID` set to the take's
+number. `Ctrl-C` while `xq take` waits withdraws it. `xq give N` gives back only your own turn, one held by this shell
+or a process above it, or one still waiting that was started from this shell; someone else's needs `--force`. An
+`xq take` inside a job or a turn fails at once, since the work already has a turn. A simulator that this shell
+already borrowed with `xq sim take` is used by the turn as it is, not borrowed again. See
 [Turns without a command](docs/how-it-works.md#turns-without-a-command-xq-take).
 
 ## Use with Claude Code and other agents
@@ -200,8 +267,8 @@ The agent then has these tools:
 | `admit`, `hold`, `release` | Let a job past the room check, keep it waiting with a reason, or undo either |
 | `guide` | How to work through xq (the same as `xq guide`) |
 | `take`, `give` | Hold a turn without a command, for building, testing and running through Xcode (Xcode's MCP tools), and give it back |
-| `front`, `cancel` | Move a waiting job to the front, or stop a job (`SIGTERM`, like `xq cancel`) |
-| `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators. `sim_take` waits up to `wait` seconds for one someone else has |
+| `front`, `cancel` | Move a waiting job to the front, or stop a job (`SIGTERM`, like `xq cancel`; a turn is taken back without a signal) |
+| `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators, by number like `take` and `give`. `sim_take` waits up to `wait` seconds in the simulator's line and keeps the place between calls |
 | `policy_list`, `policy_use`, `config_list`, `config_use` | See and switch the policy and the config file, for everyone |
 
 An agent that builds or tests through Xcode's MCP tools (`BuildProject`, `RunAllTests`, `RunProject` and the like)
@@ -211,7 +278,9 @@ its job number: `take` returns it, `give` needs it, and a shell command runs ins
 to it (`XQ_JOB_ID=12 xq run -- xcodebuild ...`). A plain `xq run` from the agent waits in the queue like any other job.
 
 With the built-in **`agent` policy**, every job beyond `slots` waits until the agent (or you, with `xq admit`)
-admits it. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
+admits it. That agent may be the one that started the job, so an agent should run `xq run` in the background, not
+in a call that blocks it, to be able to check `status` and `admit` it (`xq guide` says so). Set
+`agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
 [Admit and hold](docs/policies.md#admit-and-hold).
 
 The agent acts for everyone on the Mac: it can stop other people's jobs and change the policy for all of them. See

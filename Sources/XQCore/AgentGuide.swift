@@ -14,14 +14,19 @@ public enum AgentGuide {
 
         Run xcodebuild (build, test, archive) and test scripts through `xq run`:
 
-            xq run --label "MyApp tests" --sim "iPhone 17e" -- \\
-              xcodebuild -scheme MyApp -destination "id=$XQ_SIM_UDID" test
-            xq run --label "MyApp UI tests" -- Tools/uitest.sh "iPhone 17e"
+            xq run --label "MyApp tests" -- \\
+              xcodebuild -scheme MyApp -destination "platform=iOS Simulator,name=iPhone 17e" test
+            xq run --label "MyApp UI tests" --sim "iPhone 17e" -- Tools/uitest.sh "iPhone 17e"
 
         - Give a label that says which project and what ("<project> <what>"). Others see it.
-        - `--sim` borrows a simulator for the job (booted first); the command gets the UDIDs in XQ_SIM_UDID and \
-        XQ_SIM_UDIDS. Repeat it for more.
+        - A job borrows the simulators it uses, so no one else uses them at the same time. For xcodebuild, xq reads \
+        them from -destination (id= or name=). For anything else (a script, fastlane), or tests without \
+        -destination, xq cannot tell: it prints a line with `note simUnknown:` and borrows none, and status shows \
+        it in the job's `notes`. Then give them with `--sim "<name or UDID>"` (repeat for more), or `--sim all` \
+        for a job that may use any simulator. The command gets the UDIDs in XQ_SIM_UDID and XQ_SIM_UDIDS.
         - xq waits for the turn by itself. Do not poll with pgrep or sleep; to wait for other work, use `xq wait`.
+        - Under the agent policy, a job beyond `slots` waits until an agent admits it, and that agent may be you: \
+        run `xq run` in the background (not in a call that blocks you), so that you can check status and admit it.
 
         ## Xcode, and Xcode's MCP tools: take, then give
 
@@ -50,9 +55,13 @@ public enum AgentGuide {
         ## Simulators by hand
 
         To use a simulator without building (screenshots, recordings, interacting with an app already installed), \
-        borrow it with sim_take (`xq sim take "<name>" --label "<what>"`) and return it with sim_give \
-        (`xq sim give "<name>"`). If someone else has it, sim_take waits up to `wait` seconds (default 60) and then \
-        says who has it: call it again to keep waiting (from a shell, `xq sim take --wait` waits until it is free). \
+        borrow it with sim_take and return it with sim_give, the same way as take and give: each simulator has its \
+        own line, apart from the build queue. If someone else has it or came first, sim_take waits up to `wait` \
+        seconds (default 60) and then gives your number and your place: the place is kept, so call sim_take again \
+        with `job: <number>` to keep waiting, and sim_give with `job: <number>` when done (or to stop waiting). The \
+        simulator is yours until then, until your agent exits, or after its minutes. From a shell: \
+        `xq sim take "<name>" --label "<what>"` waits in the same line (`--no-wait` fails instead) and prints the \
+        UDID and its number; `xq sim give <number>` returns it. Only the one who borrowed a simulator gives it back. \
         Never use a simulator that xq says is lent to someone else.
 
         ## Rules

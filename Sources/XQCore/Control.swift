@@ -14,7 +14,13 @@ public enum Control {
             // An admit would not start it anyway: refuse, so that nobody thinks it is about to start
             if let l = lentSim(of: job, in: s) {
                 throw XQError.sim("""
-                    #\(job.id) \(job.label) uses \(l.name), which is lent to \(l.label). \
+                    #\(job.id) \(job.label) uses \(l.name), which is lent to \(l.holder). \
+                    Admit it once the simulator is free (see xq sim list).
+                    """)
+            }
+            if let w = s.simWaits.first(where: { job.sims.contains($0.udid) && $0.id < job.id }) {
+                throw XQError.sim("""
+                    #\(job.id) \(job.label) uses \(w.name), which #\(w.id) \(w.label) waits for first. \
                     Admit it once the simulator is free (see xq sim list).
                     """)
             }
@@ -86,7 +92,7 @@ public enum Control {
     /// gone is removed from the queue instead (as tidy would), and the error says so
     public static func ownedJob(_ id: Int, now: Date = Date()) throws -> Job {
         guard let job = Store.readState().jobs.first(where: { $0.id == id }) else {
-            throw XQError.usage("#\(id) does not exist (see xq status)")
+            throw XQError.usage(missing(id, in: Store.readState()))
         }
         if let started = ProcTable.startTime(of: job.wrapperPid), runsJob(job, started: started) { return job }
         let why = ProcTable.startTime(of: job.wrapperPid) == nil ? "is gone" : "is gone and its pid now belongs to another process"
@@ -134,41 +140,121 @@ public enum Control {
     }
 
     static func notWaiting(_ id: Int) -> XQError {
-        let running = Store.readState().jobs.contains { $0.id == id && $0.phase == .running }
-        return XQError.usage(running ? "#\(id) is already running" : "#\(id) is not waiting (see xq status)")
+        let st = Store.readState()
+        if st.jobs.contains(where: { $0.id == id && $0.phase == .running }) { return XQError.usage("#\(id) is already running") }
+        return XQError.usage(missing(id, in: st))
+    }
+
+    /// Why number id names no job in the queue: a simulator's wait or loan (numbers come from one counter), a job
+    /// that has ended, or nothing
+    public static func missing(_ id: Int, in s: State) -> String {
+        if let w = s.simWaits.first(where: { $0.id == id }) {
+            return "#\(id) is \(w.label), waiting for the simulator \(w.name), not a job (withdraw it with xq sim give \(id) or sim_give)"
+        }
+        if let l = s.leases.first(where: { $0.id == id }) {
+            return "#\(id) is the loan of the simulator \(l.name) to \(l.label), not a job (return it with xq sim give \(id) or sim_give)"
+        }
+        if let d = s.history.last(where: { $0.id == id }) {
+            return "#\(id) \(d.label) has already ended: \(Format.status(d.status)) (see xq history)"
+        }
+        return "#\(id) is not in the queue (see xq status)"
     }
 
     // MARK: Simulators
 
-    /// Lend a simulator if nobody else has it. Returns why it cannot be lent, or nil once the lease is written.
-    /// minutes: the lease ends after this long. owner: the lease also ends when this process exits
-    public static func lend(_ sim: Sim, label: String, minutes: Int, owner: Int32?, sims: [Sim], procs: ProcTable,
-                            config: Config, now: Date = Date()) throws -> String? {
-        try Store.update { s in
-            Scheduler.tidy(&s, procs: procs, now: now)
-            if let why = Scheduler.simBlocker(sim.udid, state: s, procs: procs, config: config, sims: sims) { return why }
-            s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: now.addingTimeInterval(Double(minutes) * 60),
-                                  since: now, ownerPid: owner))
-            return nil
-        }
-    }
-
-    /// Leases that `key` names: a UDID or its first characters, or a simulator name
+    /// Leases that `key` names: a number (#13), a simulator name, a UDID, or the first characters of a UDID (at
+    /// least 4, naming one simulator, as Sims.resolve takes them). A number names only that loan: a short bare number
+    /// is never taken for the start of a UDID
     public static func leases(matching key: String, in s: State) -> [Lease] {
-        s.leases.filter { $0.udid.lowercased().hasPrefix(key.lowercased()) || $0.name == key }
+        if let n = number(key, in: s) { return s.leases.filter { $0.id == n } }
+        if key.hasPrefix("#") || (Int(key) != nil && key.count < 4) { return [] }
+        let named = s.leases.filter { $0.name == key || $0.udid.caseInsensitiveCompare(key) == .orderedSame }
+        if !named.isEmpty { return named }
+        guard key.count >= 4 else { return [] }
+        let prefixed = s.leases.filter { $0.udid.lowercased().hasPrefix(key.lowercased()) }
+        return Set(prefixed.map(\.udid)).count == 1 ? prefixed : []
     }
 
-    /// Return borrowed simulators. A simulator that a job borrowed (xq run --sim) is returned only with force
-    public static func give(_ key: String, force: Bool) throws -> [Lease] {
-        let hits = leases(matching: key, in: Store.readState())
-        guard !hits.isEmpty else { throw XQError.sim("\(key) is not borrowed") }
-        if !force, let l = hits.first(where: { $0.jobId != nil }) {
-            throw XQError.sim("\(l.name) is borrowed by the job \(l.label)")
+    /// Waits that `key` names, as leases(matching:) does
+    static func waits(matching key: String, in s: State) -> [SimWait] {
+        if let n = number(key, in: s) { return s.simWaits.filter { $0.id == n } }
+        if key.hasPrefix("#") || (Int(key) != nil && key.count < 4) { return [] }
+        let named = s.simWaits.filter { $0.name == key || $0.udid.caseInsensitiveCompare(key) == .orderedSame }
+        if !named.isEmpty { return named }
+        guard key.count >= 4 else { return [] }
+        let prefixed = s.simWaits.filter { $0.udid.lowercased().hasPrefix(key.lowercased()) }
+        return Set(prefixed.map(\.udid)).count == 1 ? prefixed : []
+    }
+
+    /// The number that key names, if it is one: "#13", or "13" when a wait or a loan has that number (a longer bare
+    /// number could also be the first characters of a UDID)
+    static func number(_ key: String, in s: State) -> Int? {
+        if key.hasPrefix("#") { return Int(key.dropFirst()) }
+        guard let n = Int(key) else { return nil }
+        return s.simWaits.contains { $0.id == n } || s.leases.contains { $0.id == n } ? n : nil
+    }
+
+    /// Why a simulator was not given back
+    public enum GiveRefusal: Error, CustomStringConvertible, Equatable {
+        /// Nothing that key names is lent or waited for
+        case notBorrowed(String)
+        /// A job borrowed it (xq run --sim, xq take --sim): it is returned when the job ends
+        case byJob(Lease)
+        /// Someone else borrowed it, or waits for it
+        case someoneElse(String)
+
+        public var description: String {
+            switch self {
+            case .notBorrowed(let key): "\(key) is not borrowed or waited for"
+            case .byJob(let l): "\(l.name) is borrowed by the job \(l.holder); it is returned when the job ends"
+            case .someoneElse(let what): "\(what), not to you"
+            }
         }
-        try Store.update { s in s.leases.removeAll { l in hits.contains { $0.udid == l.udid } } }
+    }
+
+    /// What was given back: the simulators returned, or the wait withdrawn
+    public enum Given: Sendable {
+        case returned([Lease])
+        case withdrew(SimWait)
+
+        public var text: String {
+            switch self {
+            case .returned(let ls): "returned " + ls.map { "\($0.name) (\($0.holder))" }.joined(separator: ", ")
+            case .withdrew(let w): "withdrew #\(w.id) \(w.label) (waiting for \(w.name))"
+            }
+        }
+    }
+
+    /// Give back a simulator: return a loan, or withdraw a wait. By number, or by simulator: then your own wait for
+    /// it is withdrawn when you have no loan of it. Only what mine and mineWait say is yours, unless force: a job's
+    /// loan needs force too. by: who did it, for the log
+    public static func giveSim(_ key: String, force: Bool, mine: (Lease) -> Bool, mineWait: (SimWait) -> Bool,
+                               by: String) throws -> Given {
+        let st = Store.readState()
+        let hits = leases(matching: key, in: st)
+        let waits = waits(matching: key, in: st)
+        // A wait: by its number, or your own for the simulator named when you hold no loan of it
+        let ownLoan = hits.contains { $0.jobId == nil && mine($0) }
+        if let w = waits.first(where: { number(key, in: st) != nil || (!ownLoan && mineWait($0)) }) {
+            if !force, !mineWait(w) { throw GiveRefusal.someoneElse("#\(w.id) is \(w.label), waiting for \(w.name)") }
+            // An xq sim take that waits for it is told, so that it stops waiting (as xq cancel does for a waiting
+            // xq run). Only if its pid is still that process. An MCP server is never signalled: its answer says
+            // the wait is withdrawn
+            if !w.agent, let started = ProcTable.startTime(of: w.waiter), started <= w.since.addingTimeInterval(1) {
+                Darwin.kill(w.waiter, SIGTERM)
+            }
+            return .withdrew(try Lending.cancel(w.id, by: by) ?? w)
+        }
+        guard !hits.isEmpty else { throw GiveRefusal.notBorrowed(key) }
+        if !force, let l = hits.first(where: { $0.jobId != nil }) { throw GiveRefusal.byJob(l) }
+        if !force, let l = hits.first(where: { !mine($0) }) { throw GiveRefusal.someoneElse("\(l.name) is lent to \(l.holder)") }
+        try Store.update { s in s.leases.removeAll { l in hits.contains { $0.udid == l.udid && $0.id == l.id && $0.jobId == l.jobId } } }
         for l in hits {
-            Log.sims.notice("returned \(l.name, privacy: .public) (\(l.udid, privacy: .public)), lent to \(l.label, privacy: .public)")
+            Log.sims.notice("""
+                returned \(l.name, privacy: .public) (\(l.udid, privacy: .public)), lent to \(l.holder, privacy: .public) \
+                (\(by, privacy: .public))
+                """)
         }
-        return hits
+        return .returned(hits)
     }
 }

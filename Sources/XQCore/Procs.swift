@@ -81,6 +81,9 @@ public struct ProcTable: Sendable {
     /// A real table (from ps): double-check with kill(pid, 0) before declaring a process dead
     public var real = false
 
+    /// Read from ps on this Mac (current()): a parent missing from it may be asked of the kernel
+    var live = false
+
     public init(_ procs: [Proc], taken: Date = Date()) {
         self.procs = procs
         self.taken = taken
@@ -117,7 +120,9 @@ public struct ProcTable: Sendable {
             list.append(Proc(pid: pid, ppid: ppid, args: parts.count > 5 ? String(parts[5]) : "", elapsed: Proc.seconds(etime: parts[2]),
                              cpu: Double(parts[3]) ?? 0, rssKB: Int(parts[4]) ?? 0))
         }
-        return ProcTable(list)
+        var table = ProcTable(list)
+        table.live = true
+        return table
     }
 
     /// CPU (cores) and memory (GB) used by a job: the command's descendants and the processes inside its borrowed simulators.
@@ -189,6 +194,27 @@ public struct ProcTable: Sendable {
     }
 
     /// When a process started, asked of the kernel (nil if there is no such process). Unlike ps, it never misses one
+    /// pid and its ancestors, from the kernel alone (no ps)
+    public static func kernelAncestors(of pid: Int32) -> [Int32] {
+        var out: [Int32] = [pid]
+        var p = pid
+        while let q = parentPid(of: p), q > 1, !out.contains(q) {
+            out.append(q)
+            p = q
+        }
+        return out
+    }
+
+    /// The parent of a running process, from the kernel
+    public static func parentPid(of pid: Int32) -> Int32? {
+        guard pid > 1 else { return nil }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        return info.kp_eproc.e_ppid
+    }
+
     public static func startTime(of pid: Int32) -> Date? {
         guard pid > 0 else { return nil }
         var info = kinfo_proc()
@@ -219,7 +245,8 @@ public struct ProcTable: Sendable {
         let parent = Dictionary(procs.map { ($0.pid, $0.ppid) }, uniquingKeysWith: { a, _ in a })
         var out: [Int32] = [pid]
         var p = pid
-        while let q = parent[p], q > 1, !out.contains(q) {
+        // ps sometimes leaves a process out: then the kernel is asked (a process that has exited has no parent left)
+        while let q = parent[p] ?? (live ? Self.parentPid(of: p) : nil), q > 1, !out.contains(q) {
             out.append(q)
             p = q
         }

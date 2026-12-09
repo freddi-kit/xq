@@ -59,6 +59,8 @@ final class MenuModel {
     var snap: Snapshot?
     /// The job we are asking to confirm stopping
     var confirming: Int?
+    /// The simulator loan (its UDID) or wait (#number) we are asking to confirm giving back
+    var confirmingSim: String?
     /// Policies and config files that can be chosen, and the ones in use
     var policies: [Policy.Choice] = []
     var policy = "cores"
@@ -197,8 +199,10 @@ final class MenuModel {
         refresh()
     }
 
-    func give(_ lease: Lease) {
-        _ = try? Store.update { s in s.leases.removeAll { $0.udid == lease.udid && $0.jobId == nil } }
+    /// Return a simulator, or withdraw a wait for one: the same as xq sim give --force (logged as "(menu)")
+    func giveSim(_ key: String) {
+        _ = try? Control.giveSim(key, force: true, mine: { _ in true }, mineWait: { _ in true }, by: "menu")
+        confirmingSim = nil
         refresh()
     }
 }
@@ -428,10 +432,12 @@ struct MenuContent: View {
     }
 
     /// A waiting job that an admit would let start: the head of the queue, waiting for room (not for a job with the
-    /// same DerivedData, a simulator or --solo), or held. Not while one of its simulators is lent (the admit is refused)
+    /// same DerivedData, a simulator or --solo), or held. Not while one of its simulators is lent or waited for by someone
+    /// who came first (the admit is refused)
     private func admittable(_ j: Job, snap: Snapshot) -> Bool {
         guard j.phase == .waiting, !j.admitted, snap.state.waiting.first?.id == j.id else { return false }
-        guard Control.lentSim(of: j, in: snap.state) == nil else { return false }
+        guard Control.lentSim(of: j, in: snap.state) == nil,
+              !snap.state.simWaits.contains(where: { j.sims.contains($0.udid) && $0.id < j.id }) else { return false }
         return j.held || snap.headBlocker?.waitsForRoom(j) == true
     }
 
@@ -440,6 +446,8 @@ struct MenuContent: View {
         if !j.label.contains(j.project) { parts.append(j.project) }
         if let x = j.xcode { parts.append(x.short) }
         if !j.sims.isEmpty { parts.append("\(j.sims.count) \(j.sims.count == 1 ? "sim" : "sims")") }
+        // xq run could not tell whether it uses a simulator, so it borrowed none
+        if j.sims.isEmpty, j.simsUnknown { parts.append("sims unknown") }
         if j.solo { parts.append("solo") }
         // A take holds the turn without a command (xq take, the MCP tool take)
         if j.isTake {
@@ -492,20 +500,44 @@ struct MenuContent: View {
                             Text(simStatus(s, snap: snap)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 6)
+                        // A job's simulator is returned when the job ends (stop the job instead)
                         if let l = snap.lease(s.udid), l.jobId == nil {
-                            Button("Return") { model.give(l) }.buttonStyle(PillButtonStyle(tint: Tint.running))
+                            simButtons(l.udid, ask: "Return", confirm: "Return now")
                         }
+                    }
+                    // Who waits for it, in order
+                    ForEach(Lending.line(for: s.udid, in: snap.state), id: \.id) { w in
+                        HStack(spacing: 6) {
+                            Text("#\(w.id)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(Tint.waiting)
+                            Text(w.label).font(.caption).fixedSize(horizontal: false, vertical: true)
+                            Text("waiting").font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 6)
+                            simButtons("#\(w.id)", ask: "Cancel", confirm: "Cancel now")
+                        }
+                        .padding(.leading, 16)
                     }
                 }
             }
         }
     }
 
-    /// The status part of Format.simLine (without the name and UDID)
+    /// Give back a loan or withdraw a wait, after a Keep / confirm step (as Stop does for jobs)
+    @ViewBuilder
+    private func simButtons(_ key: String, ask: String, confirm: String) -> some View {
+        if model.confirmingSim == key {
+            Button("Keep") { model.confirmingSim = nil }.buttonStyle(PillButtonStyle())
+            Button(confirm) { model.giveSim(key) }.buttonStyle(PillButtonStyle(tint: Tint.bad, filled: true))
+        } else {
+            Button(ask) { model.confirmingSim = key }.buttonStyle(PillButtonStyle(tint: Tint.bad))
+        }
+    }
+
+    /// The status part of Format.simLine (without the name and UDID, and without who waits: listed below it)
     private func simStatus(_ s: Sim, snap: Snapshot) -> String {
-        let line = Format.simLine(s, in: snap)
-        guard let r = line.range(of: "  ") else { return line }
-        return String(line[r.upperBound...])
+        var line = Format.simLine(s, in: snap)
+        if let r = line.range(of: "  ") { line = String(line[r.upperBound...]) }
+        if let r = line.range(of: ", waiting: ") { line = String(line[..<r.lowerBound]) }
+        return line
     }
 
     // MARK: Recent

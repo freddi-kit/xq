@@ -142,11 +142,14 @@ claude mcp add xq -- xq mcp      # the agent can now admit jobs
 
 A turn taken with `xq take` or the MCP tool `take` is a job too, so beyond `slots` it waits for an admit in the same
 way. An agent that asks for a turn and gets `waiting for an agent to admit it` back can look at the queue with
-`explain` and admit its own take, if that is what it was asked to manage.
+`explain` and admit its own take, if that is what it was asked to manage. The same goes for an agent's own
+`xq run`: it should run it in the background, not in a call that blocks it, so that it can still check `status` and
+`admit` the job (`xq guide` tells agents this).
 
 If nobody answers, the job waits forever. To wait only for a while, set `agentTimeoutSeconds` in the config. After
 that many seconds without an admit or a hold, the built-in `cores` rule decides for that job. The time counts from
-when the job first waited for an agent, and starts again after `xq release`.
+when the job first waited for an agent, and starts again after `xq release`. Meanwhile the message ends with the
+time left, for example `, or the built-in rule decides in 1 min`.
 
 ```json
 { "policy": "agent", "agentTimeoutSeconds": 120 }
@@ -169,15 +172,20 @@ What an admit does not change:
   to let it go first.
 - **The rules that are always enforced.** It never overlaps a job that writes the same DerivedData, and a `--solo`
   job still runs alone.
-- **Simulators.** While one of the job's simulators is lent to someone else, the admit is refused (the menu shows no
-  Admit button). Admit the job once the simulator is free.
+- **Simulators.** While one of the job's simulators is lent to someone else, or someone who came earlier waits for
+  it (`xq sim take`, the MCP tool `sim_take`), the admit is refused, by the command, the MCP tool and the menu (which
+  shows no Admit button):
+  `#12 MyApp UI tests uses iPhone 17e, which #11 shots waits for first. Admit it once the simulator is free (see xq sim list).`
 
 A held job keeps its place in the queue, so the jobs behind it wait too. To let another job go first, move that one
 to the front. An admit replaces a hold, and a hold replaces an admit.
 
 `xq status` and the menu bar show each decision (for example `held (MCP): waits for the release build`), and the
-waiting `xq run` prints the reason. The menu bar shows an **Admit** button on the first waiting job when it waits
-for room or is held. `xq history` records `(admitted)` after the policy of a job that was admitted.
+waiting `xq run` prints the reason. The commands name the job and its place in the queue, for example
+`admitted #12 MyApp tests: it starts when its turn comes, without the room check (place 1 of 2)`,
+`held #12 MyApp tests: <reason> (place 1 of 2)`, `released #12 MyApp tests: the policy decides again (place 1 of 2)`
+and `moved #12 MyApp tests to the front of the queue (place 1 of 3)`. The menu bar shows an **Admit** button on the
+first waiting job when it waits for room or is held. `xq history` records `(admitted)` after the policy of a job that was admitted.
 
 ## Comparing policies
 

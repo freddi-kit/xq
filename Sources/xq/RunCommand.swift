@@ -19,18 +19,31 @@ struct RunCommand: AsyncParsableCommand {
             one under the shell that holds a turn (xq take), and one started with XQ_JOB_ID set to a turn that is \
             held (an agent's turn taken with the MCP tool take: XQ_JOB_ID=12 xq run -- xcodebuild ...).
 
+            Simulators: a job borrows the simulators it uses, so that no other job or person uses them at the same \
+            time. xq reads them from xcodebuild's -destination (id= or name=). When it cannot tell (a script, or \
+            tests without -destination), it says so on standard error in a line with "note simUnknown:", and the \
+            job borrows none: give them with --sim, or --sim all for a job that may use any simulator.
+
             Examples:
-              xq run --label "app tests" --sim "iPhone 17e" -- xcodebuild -scheme App -destination id=$XQ_SIM_UDID test
-              xq run -- scripts/uitest.sh "iPad Pro 11-inch (M5)"
+              xq run --label "app tests" -- xcodebuild -scheme App -destination "platform=iOS Simulator,name=iPhone 17e" test
+              xq run --sim "iPad Pro 11-inch (M5)" -- scripts/uitest.sh "iPad Pro 11-inch (M5)"
+              xq run --sim all -- scripts/test-every-device.sh
             """)
 
     @Option(name: [.customLong("label"), .customShort("l")], help: "A name for the job (default: from the command).")
     var label: String?
 
     @Option(name: .customLong("sim"), help: ArgumentHelp(
-        "A simulator to borrow for the job, by name or UDID. Repeat for more.",
-        discussion: "Booted first if it is shut down (unused simulators are shut down by the menu bar after idleShutdownMinutes)."))
+        "A simulator to borrow for the job: its name, UDID, or the first characters of its UDID. Repeat for more. \"all\" borrows every one.",
+        discussion: """
+            Without --sim, the simulators that xcodebuild's -destination names (id= or name=) are borrowed. Booted \
+            first if shut down (unused simulators are shut down by the menu bar after idleShutdownMinutes), except \
+            with all.
+            """))
     var sims: [String] = []
+
+    @Flag(name: .customLong("no-auto-sim"), help: "Do not borrow the simulators -destination names, and do not note it when xq cannot tell.")
+    var noAutoSim = false
 
     @Option(help: "An Xcode .app path or version (default: XQ_XCODE, DEVELOPER_DIR, xcode-select, then the newest installed).")
     var xcode: String?
@@ -84,11 +97,32 @@ struct RunCommand: AsyncParsableCommand {
         let config = Store.config()
         let runner = Runner()
 
-        // an xq run inside a job's command: the turn has already come. XQ_JOB_ID naming a take is handled below
-        let named = env["XQ_JOB_ID"].flatMap(Int.init).flatMap { id in Store.readState().running.first { $0.id == id } }
-        if let parent = named?.id, named?.isTake == false {
-            say("inside #\(parent), running without waiting")
-            Log.queue.info("inside #\(parent, privacy: .public), running \(Format.command(argv), privacy: .public) without waiting")
+        // an xq run inside a job's command (XQ_JOB_ID names it, or its xq run is above this one, in case a script
+        // cleared the environment): the turn has already come. One inside a take is handled below
+        let jobId = env["XQ_JOB_ID"].flatMap(Int.init)
+        let first = Store.readState()
+        let firstTable = first.running.isEmpty ? ProcTable([]) : await ProcTable.current()
+        if let parent = Turn.inside(getpid(), jobId: jobId, state: first, procs: firstTable), !parent.isTake {
+            // The simulators it uses run as the job's: say whether the job borrowed them, as inside a take
+            let asked = self.sims.contains { $0.lowercased() == "all" } ? [] : self.sims
+            if !asked.isEmpty || (!noAutoSim && !Destinations.specs(argv).isEmpty) {
+                let all = await Sims.list()
+                let used = asked.isEmpty ? Destinations.find(argv, in: all).sims : asked.compactMap { Sims.resolve($0, in: all) }
+                let loans = Turn.loansAbove(getpid(), jobId: jobId, state: first, procs: firstTable)
+                for s in used {
+                    let note: Job.Note = if parent.sims.contains(s.udid) {
+                        .init("simHeld", "\(s.name) is already borrowed by this job, so the command uses it as it is")
+                    } else if let l = loans.first(where: { $0.udid == s.udid }) {
+                        .held(l, by: "command")
+                    } else {
+                        .init("simNotTaken", "\(s.name) is not one of this job's simulators, so it is used without being "
+                              + "borrowed (borrow it for the job: xq run --sim \"\(s.name)\")")
+                    }
+                    say("#\(parent.id) \(parent.label): \(note.line)")
+                }
+            }
+            say("inside #\(parent.id) \(parent.label), running without waiting")
+            Log.queue.info("inside #\(parent.id, privacy: .public), running \(Format.command(argv), privacy: .public) without waiting")
             throw ExitCode(await spawn(argv, env: env, nice: 0, runner: runner))
         }
 
@@ -96,14 +130,28 @@ struct RunCommand: AsyncParsableCommand {
         let xcode: Xcode
         do { xcode = try await Xcodes.resolve(explicit: self.xcode, env: env) } catch { fail("\(error)", code: 3) }
 
+        // The simulators to borrow: --sim, every one with --sim all, or else the ones -destination names
         var sims: [Sim] = []
         var udids: [String] = []
+        var detected: [Sim] = []
+        var notes: [Job.Note] = []
+        var all = false
         if !self.sims.isEmpty {
             sims = await Sims.list(xcode: xcode)
-            for k in self.sims {
-                guard let s = Sims.resolve(k, in: sims) else { fail("no such simulator: \(k) (see xq sim list)") }
-                if config.neverUse.contains(s.udid) { fail("\(s.name) (\(s.udid.prefix(8))) is never lent (neverUse in the config)") }
-                if !udids.contains(s.udid) { udids.append(s.udid) }
+            (udids, all) = pickSims(self.sims, in: sims, config: config)
+        } else if !noAutoSim {
+            if !Destinations.specs(argv).isEmpty { sims = await Sims.list(xcode: xcode) }
+            let found = Destinations.find(argv, in: sims)
+            for s in found.sims {
+                if config.neverLends(s.udid) {
+                    notes.append(.init("simNeverLent", "\(s.name) (\(s.udid.prefix(8))) in -destination is never lent (neverUse in the config), so it is not borrowed"))
+                    continue
+                }
+                detected.append(s)
+            }
+            if let why = found.unsure {
+                notes.append(.init("simUnknown", "\(why), so xq cannot tell which simulators it uses and borrows none. If it uses one, run it with "
+                                   + "--sim \"<name or UDID>\" (or --sim all); --no-auto-sim hides this note"))
             }
         }
         let lab = label ?? defaultLabel(argv)
@@ -111,19 +159,32 @@ struct RunCommand: AsyncParsableCommand {
         // an xq run inside a take: XQ_JOB_ID names it (an agent's turn from the MCP tool take, which is found no
         // other way), or this shell holds it (xq take). The turn has already come. Its simulators are the take's
         let before = Store.readState()
-        let table = before.running.contains(where: \.isTake) ? await ProcTable.current() : ProcTable([])
-        let namedTake = named.flatMap { n in before.running.first { $0.id == n.id && $0.isTake } }
-        if let take = namedTake ?? Turn.enclosing(getpid(), state: before, procs: table) {
+        let table = before.running.isEmpty && before.leases.isEmpty ? ProcTable([]) : await ProcTable.current()
+        let mine = Turn.loansAbove(getpid(), jobId: jobId, state: before, procs: table)
+        if let take = Turn.inside(getpid(), jobId: jobId, state: before, procs: table), take.isTake {
+            for l in mine where udids.contains(l.udid) || detected.contains(where: { $0.udid == l.udid }) {
+                notes.append(.held(l, by: "command"))
+            }
+            let heldHere = mine.map(\.udid).filter { u in udids.contains(u) || detected.contains { $0.udid == u } }
+            udids.removeAll(where: heldHere.contains)
+            detected.removeAll { s in mine.contains { $0.udid == s.udid } }
             if let u = udids.first(where: { !take.sims.contains($0) }) {
                 let name = sims.first { $0.udid == u }?.name ?? u
                 fail("inside #\(take.id) \(take.label), which did not take \(name): give the turn back and take it with that simulator", code: 1)
             }
+            for s in detected {
+                notes.append(take.sims.contains(s.udid)
+                    ? .init("simHeld", "\(s.name) is already borrowed by this turn, so the command uses it as it is")
+                    : .init("simNotTaken", "\(s.name) is not one of this turn's simulators, so it is used "
+                            + "without being borrowed (take the turn with it: xq take --sim \"\(s.name)\")"))
+            }
+            for n in notes { say("#\(take.id) \(take.label): \(n.line)") }
             say("inside #\(take.id) \(take.label), running without waiting")
             Log.queue.info("inside #\(take.id, privacy: .public), running \(Format.command(argv), privacy: .public) without waiting")
             var childEnv = env
             childEnv["DEVELOPER_DIR"] = xcode.developerDir
             childEnv["XQ_JOB_ID"] = "\(take.id)"
-            let use = udids.isEmpty ? take.sims : udids
+            let use = udids.isEmpty && heldHere.isEmpty ? take.sims : udids + heldHere
             if let first = use.first {
                 childEnv["XQ_SIM_UDID"] = first
                 childEnv["XQ_SIM_UDIDS"] = use.joined(separator: ",")
@@ -149,6 +210,24 @@ struct RunCommand: AsyncParsableCommand {
                 + "If that turn is yours, run inside it with XQ_JOB_ID=\(t.id) xq run ...")
         }
 
+        udids += detected.map(\.udid).filter { !udids.contains($0) }
+        // A simulator lent to this shell or a process above it (xq sim take --owner $$ in a script, or an agent's
+        // sim_take) is this job's already: it is used as it is, not borrowed again, which would wait for that loan
+        var asIs: [String] = []
+        if before.leases.contains(where: { $0.jobId == nil && udids.contains($0.udid) }) {
+            for l in before.leases where l.jobId == nil && udids.contains(l.udid) {
+                if mine.contains(l) {
+                    asIs.append(l.udid)
+                    notes.append(.held(l, by: "job"))
+                } else {
+                    notes.append(.init("simLent", "\(l.name) is lent to \(l.holder), so the job waits for it. "
+                                       + (l.id.map { "If that loan is yours, run inside it (XQ_JOB_ID=\($0) xq run ...) or give it back (xq sim give \($0))" }
+                                          ?? "If that loan is yours, give it back (xq sim give \(l.name))")))
+                }
+            }
+            udids.removeAll(where: asIs.contains)
+            detected.removeAll { asIs.contains($0.udid) }
+        }
         let cwd = FileManager.default.currentDirectoryPath
         let (solo, front, userCores, userGB) = (self.solo, self.front, cores, self.userGB)
         let id = update { s -> Int in
@@ -158,12 +237,18 @@ struct RunCommand: AsyncParsableCommand {
             job.solo = solo
             job.userCores = userCores
             job.userGB = userGB
+            job.allSims = all
+            job.notes = notes
             s.jobs.append(job)
             if front { s.moveToFront(id) }
             return id
         }
         runner.jobId = id
         runner.install()
+        if !detected.isEmpty {
+            say("#\(id) \(lab): borrows \(detected.map(\.name).joined(separator: ", ")) from -destination (--no-auto-sim borrows none)")
+        }
+        for n in notes { say("#\(id) \(lab): \(n.line)") }
         Log.queue.info("""
             enqueued #\(id, privacy: .public) \(lab, privacy: .public) in \(cwd, privacy: .public): \
             \(Format.command(argv), privacy: .public) (\(xcode.short, privacy: .public)\
@@ -175,7 +260,7 @@ struct RunCommand: AsyncParsableCommand {
         _ = await waitForTurn(id: id, label: lab, sims: sims)
 
         // borrowed simulators that are shut down are booted (the menu bar shuts unused ones down)
-        if !noBoot, !udids.isEmpty {
+        if !noBoot, !all, !udids.isEmpty {
             let now = await Sims.list(xcode: xcode)
             for u in udids {
                 guard let s = now.first(where: { $0.udid == u }), !s.booted else { continue }
@@ -185,14 +270,15 @@ struct RunCommand: AsyncParsableCommand {
         }
         let waited = Int(Date().timeIntervalSince(waitStart))
         say("#\(id) \(lab): starting  \(xcode.short)" + (waited >= 2 ? " (waited \(Format.duration(waited)))" : "")
-            + (udids.isEmpty ? "" : "  simulators \(udids.map { String($0.prefix(8)) }.joined(separator: ", "))"))
+            + (all ? "  all \(udids.count) simulators" : udids.isEmpty ? "" : "  simulators \(udids.map { String($0.prefix(8)) }.joined(separator: ", "))"))
 
         var childEnv = env
         childEnv["DEVELOPER_DIR"] = xcode.developerDir
         childEnv["XQ_JOB_ID"] = "\(id)"
-        if let first = udids.first {
+        let use = udids + asIs
+        if let first = use.first {
             childEnv["XQ_SIM_UDID"] = first
-            childEnv["XQ_SIM_UDIDS"] = udids.joined(separator: ",")
+            childEnv["XQ_SIM_UDIDS"] = use.joined(separator: ",")
         }
         let started = Date()
         let meter = meterUsage(id: id, udids: udids, runner: runner)
@@ -203,7 +289,7 @@ struct RunCommand: AsyncParsableCommand {
         }
         meter.cancel()
         update { Scheduler.finish(id, status: status, in: &$0) }
-        say("#\(id) \(lab): done — \(Format.status(status))  \(Format.duration(Int(Date().timeIntervalSince(started))))")
+        say("#\(id) \(lab): done, \(Format.status(status))  \(Format.duration(Int(Date().timeIntervalSince(started))))")
         throw ExitCode(status)
     }
 
@@ -240,17 +326,21 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
     var last = ""
     var lastScan = Date.distantPast
     var policyError = ""
+    let mine = Set(ProcTable.kernelAncestors(of: getpid()))
     while true {
         // A waiter that is not at the head cannot start before the ones ahead of it, so it only reads the state and
         // skips ps (several waiters each running ps every 2 s used almost a whole core). It still reads ps every
         // 30 s to clean up dead jobs.
         let st = Store.readState()
-        if let me = st.jobs.first(where: { $0.id == id }), let first = st.waiting.first, first.id != id,
+        // A loan of this shell's lets this job pass a head that waits for it (Scheduler.blocker), so then it asks
+        // every time
+        let passes = st.leases.contains { l in l.jobId == nil && [l.ownerPid, l.taker].contains { $0.map(mine.contains) == true } }
+        if let me = st.jobs.first(where: { $0.id == id }), let first = st.waiting.first, first.id != id, !passes,
            Date().timeIntervalSince(lastScan) < 30 {
             // A hold or an admit of this job is worth telling, too
             let text = Scheduler.Blocker.ahead(first).text + (me.decision.map { "; \($0.text)" } ?? "")
             if text != last {
-                say("#\(id) \(lab): waiting — \(text)")
+                say("#\(id) \(lab): waiting\(placeText(id, in: st)): \(text)")
                 Log.queue.info("#\(id, privacy: .public) waiting: \(text, privacy: .public)")
                 last = text
             }
@@ -260,7 +350,7 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
         lastScan = Date()
         let r: (result: Turn.Result, policyError: String?)
         do { r = try await Turn.step(id, sims: sims, take: take) } catch { fail("cannot write the state: \(error)") }
-        if let why = r.policyError, why != policyError { say("the policy failed — \(why) (using the built-in rule)") }
+        if let why = r.policyError, why != policyError { say("the policy failed: \(why) (using the built-in rule)") }
         policyError = r.policyError ?? ""
         let b: Scheduler.Blocker
         switch r.result {
@@ -271,10 +361,28 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
         case .waiting(let w): b = w
         }
         if b.text != last {
-            say("#\(id) \(lab): waiting — \(b.text)")
+            say("#\(id) \(lab): waiting\(placeText(id, in: Store.readState())): \(b.text)")
             Log.queue.info("#\(id, privacy: .public) waiting: \(b.text, privacy: .public)")
             last = b.text
         }
         try? await Task.sleep(for: .seconds(2))
     }
+}
+
+/// The simulators --sim names (xq run, xq take), as UDIDs; fails as the CLI does
+func pickSims(_ keys: [String], in sims: [Sim], config: Config) -> (udids: [String], all: Bool) {
+    do {
+        let p = try Sims.pick(keys, in: sims, config: config)
+        return (p.sims.map(\.udid), p.all)
+    } catch {
+        if case .noSuch = error { fail("\(error) (see xq sim list)") }
+        fail("\(error)", code: 1)
+    }
+}
+
+/// " (place 2 of 3)" for a waiting job, as the MCP tools say it
+func placeText(_ id: Int, in s: State) -> String {
+    let waiting = s.waiting
+    guard let i = waiting.firstIndex(where: { $0.id == id }) else { return "" }
+    return " (place \(i + 1) of \(waiting.count))"
 }

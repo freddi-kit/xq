@@ -100,12 +100,15 @@ public enum Turn {
     // MARK: Takes
 
     /// Queue a take. waiter: the process that waits for it and moves it along with step. agent: made by the MCP tool take
-    public static func enqueue(label: String, cwd: String, sims: [String], waiter: Int32, agent: Bool = false) throws -> Job {
+    public static func enqueue(label: String, cwd: String, sims: [String], waiter: Int32, agent: Bool = false,
+                               allSims: Bool = false, notes: [Job.Note] = []) throws -> Job {
         let job = try Store.update { s -> Job in
             let id = s.nextId
             s.nextId += 1
             var job = Job(id: id, label: label, cwd: cwd, argv: [], wrapperPid: waiter, sims: sims)
             job.agentTake = agent
+            job.allSims = allSims
+            job.notes = notes
             s.jobs.append(job)
             return job
         }
@@ -128,6 +131,37 @@ public enum Turn {
         return s.running.first { $0.isTake && !$0.agentTake && up.contains($0.wrapperPid) }
     }
 
+    /// The running job or turn that pid runs inside, so that pid never waits for it: the one XQ_JOB_ID names, or one
+    /// whose xq run (a take's owner, or an xq run inside a take) is pid or above it. An MCP take's owner is not
+    /// counted (the agent's process may run other agents too): only XQ_JOB_ID or an xq run inside it
+    public static func inside(_ pid: Int32, jobId: Int?, state s: State, procs: ProcTable) -> Job? {
+        if let jobId, let j = s.running.first(where: { $0.id == jobId }) { return j }
+        let up = Set(procs.ancestors(of: pid))
+        return s.running.first { $0.roots.contains(where: up.contains) }
+    }
+
+    /// Loans of simulators (without a job) that are pid's: borrowing one of them again would wait for a loan that ends
+    /// only after pid does. The one XQ_JOB_ID names (jobId), and those whose owner (xq sim take --owner) or taker
+    /// (the shell that ran xq sim take) is pid or above it. An agent's loan (sim_take) only by its number: the
+    /// agent's process may run other agents too
+    public static func loansAbove(_ pid: Int32, jobId: Int? = nil, state s: State, procs: ProcTable) -> [Lease] {
+        let up = Set(procs.ancestors(of: pid))
+        return s.leases.filter { l in
+            guard l.jobId == nil else { return false }
+            if let jobId, l.id == jobId { return true }
+            return !l.agent && [l.ownerPid, l.taker].contains { $0.map(up.contains) == true }
+        }
+    }
+
+    /// Leaves out the simulators already lent to pid or a process above it (loansAbove): a turn uses them as they
+    /// are. Returns the rest, and a simHeld note for each one left out
+    public static func withoutLoansAbove(_ sims: [Sim], pid: Int32, jobId: Int? = nil, state s: State,
+                                         procs: ProcTable) -> (sims: [Sim], notes: [Job.Note]) {
+        let mine = loansAbove(pid, jobId: jobId, state: s, procs: procs).filter { l in sims.contains { $0.udid == l.udid } }
+        let notes = mine.map { Job.Note.held($0, by: "turn") }
+        return (sims.filter { s in !mine.contains { $0.udid == s.udid } }, notes)
+    }
+
     /// Running MCP takes whose owner (an agent's process) is above pid: pid may belong to one of their agents
     public static func agentTakes(above pid: Int32, state s: State, procs: ProcTable) -> [Job] {
         let up = Set(procs.ancestors(of: pid))
@@ -145,7 +179,7 @@ public enum Turn {
         guard let job = found else {
             let exists = Store.readState().jobs.contains { $0.id == id }
             throw XQError.usage(exists ? "#\(id) runs a command, so it ends with its command (to stop it: xq cancel \(id))"
-                                       : "#\(id) does not exist (see xq status)")
+                                       : Control.missing(id, in: Store.readState()))
         }
         Log.queue.notice("#\(id, privacy: .public) \(job.label, privacy: .public) was given back (\(by, privacy: .public))")
         return job
@@ -156,7 +190,7 @@ public enum Turn {
         guard !job.sims.isEmpty else { return [] }
         let xcode = try? await Xcodes.resolve()
         let all = await Sims.list(xcode: xcode)
-        for u in job.sims {
+        for u in job.sims where !job.allSims {
             if let s = all.first(where: { $0.udid == u }), !s.booted { await Sims.boot(u, xcode: xcode) }
         }
         return job.sims.compactMap { u in all.first { $0.udid == u } }

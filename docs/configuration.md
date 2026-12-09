@@ -81,7 +81,7 @@ Unknown keys are kept. Put your own keys under `"policyOptions"` for policy scri
 
 | File | What it is |
 |---|---|
-| `state.json`, `state.lock` | The queue, leases and history. Edited only under the lock. Don't edit it by hand while xq runs |
+| `state.json`, `state.lock` | The queue, leases, waits for simulators and history. Edited only under the lock. Don't edit it by hand while xq runs |
 | `idle.json` | When each simulator became unused (for idle shutdown) |
 
 xq writes its log to Apple's unified logging, not to a file. See [Debugging](how-it-works.md#debugging).
@@ -93,7 +93,7 @@ xq writes its log to Apple's unified logging, not to a file. See [Debugging](how
 | Key | Meaning | Default |
 |---|---|---|
 | `slots` | Jobs that may always run at once. A watched program outside xq counts as one | `1` |
-| `maxSlots` | Upper limit on jobs at once (for the built-in policies) | automatic |
+| `maxSlots` | Upper limit on jobs at once (for the built-in policies). When it is reached, `xq status` says `no room for one more: 2 of at most 2 jobs at once are running` | automatic |
 | `policy` | Decides whether one more job fits beyond `slots`: `cores`, `sims`, `agent` (an agent or a person admits each job, see [the `agent` policy](policies.md#the-agent-policy)), the name of a policy script, or a path to a `.js` file (see [policies](policies.md#finding-a-policy)). `XQ_POLICY` overrides it | `cores` |
 | `policyOptions` | Free-form options for policy scripts (`ctx.config.policyOptions`) | none |
 | `agentTimeoutSeconds` | With the `agent` policy: after this many seconds without an admit or a hold, the built-in `cores` rule decides for the job. `0` waits for an agent forever | `0` |
@@ -133,9 +133,9 @@ read 200 on a Mac whose CPU is half idle.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `leaseMinutes` | Length of an `xq sim take` lease, and the time limit of a turn taken with `xq take` or the MCP tool `take` (minutes) | `60` |
+| `leaseMinutes` | Length of a lease from `xq sim take` or the MCP tool `sim_take`, and the time limit of a turn taken with `xq take` or the MCP tool `take` (minutes) | `60` |
 | `idleShutdownMinutes` | Shut down a simulator after it has been unused this long (0 to never) | `3` |
-| `neverUse` | UDIDs that are never lent out | `[]` |
+| `neverUse` | UDIDs that are never lent out (compared without case). `xq status` shows them as `never lent`, `--sim`, `xq sim take` and `sim_take` refuse them, `xq run` does not borrow them from `-destination`, and `--sim all` leaves them out | `[]` |
 | `keepBooted` | UDIDs that are never shut down, not even by `xq sim tidy` | `[]` |
 
 ## Environment variables
