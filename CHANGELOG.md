@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-09
+
 ### Changed
 - **Idle shutdown ignores apps left running by the job that held the simulator.** An installed app running inside a
   simulator used to keep it booted for good, so a simulator that a UI test or an agent left with its app open was
