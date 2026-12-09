@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Changed
 - The MCP tools `take` and `give` work by job number, since several agents may share one `xq mcp` (subagents of one
   Claude Code session share it and its parent process). `take` has a new argument `job`: keep waiting for that turn,
