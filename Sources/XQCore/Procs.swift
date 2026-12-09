@@ -181,6 +181,17 @@ public struct ProcTable: Sendable {
         return set.values.reduce(0) { $0 + $1.cpu } / 100
     }
 
+    /// When a process started, asked of the kernel (nil if there is no such process). Unlike ps, it never misses one
+    public static func startTime(of pid: Int32) -> Date? {
+        guard pid > 0 else { return nil }
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        let t = info.kp_proc.p_starttime
+        return Date(timeIntervalSince1970: Double(t.tv_sec) + Double(t.tv_usec) / 1_000_000)
+    }
+
     /// All descendants of pid
     public func descendants(of pid: Int32) -> [Proc] {
         var children: [Int32: [Proc]] = [:]
