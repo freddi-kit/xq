@@ -14,7 +14,8 @@ public enum XQMCP {
         xq is a build queue and simulator lender shared by every project, terminal and agent on this Mac. \
         Heavy commands (xcodebuild and the like) run through `xq run`, wait in one first-come, first-served queue, \
         and start when the policy says the Mac has room. Before building, testing or running an app through Xcode \
-        (such as Xcode's MCP tools), take a turn with take, and give it back with give when done. Start with the status tool. Use explain to see why a job \
+        (such as Xcode's MCP tools), take a turn with take, and give it back with give when done. Read the guide \
+        tool once before your first build or test, then start with the status tool. Use explain to see why a job \
         waits. admit, hold, release, front and cancel change the queue for everyone on this Mac, and policy_use and \
         config_use change the settings for everyone: use them with care, and only for jobs you were asked to manage. \
         Under the agent policy, every job beyond `slots` waits until you (or a person) admit it.
@@ -77,6 +78,11 @@ public enum XQMCP {
              ]), annotations: readOnly),
         takeTool,
         giveTool,
+        Tool(name: "guide", description: """
+            How to work through xq, in Markdown: xq run for commands, take and give around work in Xcode (and \
+            Xcode's MCP tools), simulators, and the rules for a queue shared with others. Read it once before your \
+            first build or test. The same as `xq guide`.
+            """, inputSchema: schema(), annotations: readOnly),
         Tool(name: "explain", description: """
             Why a waiting job waits: the rule that stops it now, what it would wait for at the head of the queue, what \
             the policy in use and the built-in rule say, and the full `ctx` a policy script gets (machine, usage, \
@@ -223,6 +229,8 @@ public enum XQMCP {
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
             return Answer(text: snap.sims.isEmpty ? "no simulators found" : snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
                           json: ["simulators": snap.sims.map { simJSON($0, in: snap) }])
+        case "guide":
+            return Answer(text: AgentGuide.text, json: ["guide": AgentGuide.text, "version": XQVersion.current])
         case "take":
             return try await take(a)
         case "give":

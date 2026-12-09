@@ -254,7 +254,7 @@ import Testing
 
     @Test func listsEveryToolWithAnObjectSchema() {
         let names = XQMCP.tools.map(\.name)
-        #expect(names == ["status", "take", "give", "explain", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
+        #expect(names == ["status", "take", "give", "guide", "explain", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
                           "sim_give", "policy_list", "policy_use", "config_list", "config_use"])
         for t in XQMCP.tools {
             #expect(t.inputSchema.objectValue?["type"] == "object", "\(t.name)")

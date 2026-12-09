@@ -183,4 +183,18 @@ import Testing
             #expect(none.isError == true)
         }
     }
+
+    /// The guide every agent gets (xq guide, the MCP tool guide) names the tools it tells them to use
+    @Test func guideCoversTheWorkflow() async {
+        let g = AgentGuide.text
+        for word in ["xq run", "take", "give", "sim_take", "explain", "--owner", "xq wait"] { #expect(g.contains(word), "\(word)") }
+        #expect(!g.contains("\u{2026}"))
+        #expect(!g.lowercased().contains("claude"), "the guide is for any agent")
+        let names = Set(XQMCP.tools.map(\.name))
+        for tool in ["status", "take", "give", "explain", "admit", "sim_take", "sim_give", "policy_use", "config_use"] {
+            #expect(names.contains(tool) && g.contains(tool), "\(tool)")
+        }
+        let r = await XQMCP.call("guide", [:])
+        #expect(r.isError != true && text(r) == g)
+    }
 }

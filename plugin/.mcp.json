@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "xq": {
+      "command": "xq",
+      "args": ["mcp"]
+    }
+  }
+}
