@@ -201,7 +201,7 @@ The agent then has these tools:
 | `guide` | How to work through xq (the same as `xq guide`) |
 | `take`, `give` | Hold a turn without a command, for building, testing and running through Xcode (Xcode's MCP tools), and give it back |
 | `front`, `cancel` | Move a waiting job to the front, or stop a job (`SIGTERM`, like `xq cancel`) |
-| `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators |
+| `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators. `sim_take` waits up to `wait` seconds for one someone else has |
 | `policy_list`, `policy_use`, `config_list`, `config_use` | See and switch the policy and the config file, for everyone |
 
 An agent that builds or tests through Xcode's MCP tools (`BuildProject`, `RunAllTests`, `RunProject` and the like)

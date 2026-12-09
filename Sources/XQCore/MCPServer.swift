@@ -124,13 +124,15 @@ public enum XQMCP {
              inputSchema: schema(), annotations: readOnly),
         Tool(name: "sim_take", description: """
             Borrow a simulator by name or UDID and get its UDID. Nobody else gets it until you give it back with \
-            sim_give or the lease ends after `minutes`. Boots it if it is shut down (that can take a while). Fails \
-            if someone else has it.
+            sim_give or the lease ends after `minutes`. Boots it if it is shut down (that can take a while). If \
+            someone else has it, waits up to `wait` seconds for it; if it is still not free, the answer says who \
+            has it, and you call sim_take again to keep waiting. No place is kept between calls.
             """,
              inputSchema: schema([
                 "simulator": ["type": "string", "description": "A simulator name (such as \"iPhone 17e\") or UDID."],
                 "minutes": ["type": "integer", "description": "How long to keep it. Default: leaseMinutes in the config (60)."],
                 "label": ["type": "string", "description": "Who has it and why (shown to others). Default: \"an agent (MCP)\"."],
+                "wait": ["type": "integer", "description": "Seconds to wait for it in this call (0 to 600). Default 60."],
              ], required: ["simulator"]), annotations: steering),
         Tool(name: "sim_give", description: "Return a simulator borrowed with sim_take (or xq sim take). One borrowed by a running job is not returned.",
              inputSchema: schema(["simulator": ["type": "string", "description": "Name, UDID, or the first characters of the UDID."]],
@@ -288,17 +290,30 @@ public enum XQMCP {
         let minutes = a.int("minutes") ?? config.leaseMinutes
         guard minutes > 0 else { throw ToolError("minutes must be more than 0") }
         let label = a.string("label") ?? "an agent (MCP)"
-        let procs = await ProcTable.current()
-        if let why = try Control.lend(sim, label: label, minutes: minutes, owner: nil, sims: sims, procs: procs, config: config) {
-            throw ToolError("\(sim.name) cannot be lent: \(why)")
+        if config.neverUse.contains(sim.udid) { throw ToolError("\(sim.name) is never lent (neverUse in the config)") }
+        let wait = min(max(a.int("wait") ?? 60, 0), 600)
+        let deadline = Date().addingTimeInterval(Double(wait))
+        var waited = false
+        while true {
+            let procs = await ProcTable.current()
+            guard let why = try Control.lend(sim, label: label, minutes: minutes, owner: nil, sims: sims, procs: procs,
+                                             config: Store.config()) else { break }
+            if Date() >= deadline {
+                return Answer(text: "\(sim.name) is not free: \(why). Call sim_take again to keep waiting.",
+                              json: ["taken": false, "name": sim.name, "udid": sim.udid, "blocker": why])
+            }
+            waited = true
+            try? await Task.sleep(for: .seconds(2))
         }
         Log.sims.notice("""
             lent \(sim.name, privacy: .public) (\(sim.udid, privacy: .public)) to \(label, privacy: .public) \
             for \(minutes, privacy: .public) min (MCP)
             """)
-        if !sim.booted { await Sims.boot(sim.udid, xcode: try? await Xcodes.resolve()) }
+        // Read again: while this call waited, whoever had it may have booted or shut it down
+        let booted = waited ? await Sims.list().first(where: { $0.udid == sim.udid })?.booted ?? sim.booted : sim.booted
+        if !booted { await Sims.boot(sim.udid, xcode: try? await Xcodes.resolve()) }
         return Answer(text: "\(sim.udid)\nborrowed \(sim.name) (\(sim.os)) for \(minutes) min. Give it back with sim_give.",
-                      json: ["udid": sim.udid, "name": sim.name, "os": sim.os, "minutes": minutes,
+                      json: ["taken": true, "udid": sim.udid, "name": sim.name, "os": sim.os, "minutes": minutes,
                              "until": iso(Date().addingTimeInterval(Double(minutes) * 60))])
     }
 

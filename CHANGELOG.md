@@ -16,6 +16,10 @@ All notable changes to this project are listed here. The format follows
   it only when started with `XQ_JOB_ID` set to the turn's number (`XQ_JOB_ID=12 xq run -- xcodebuild ...`); a plain
   `xq run` from the agent waits in the queue, and says which agent turns are held above it. `XQ_JOB_ID` naming a
   turn taken with `xq take` works the same way.
+- The MCP tool `sim_take` waits for a simulator someone else has, like `take` waits for a turn: up to `wait` seconds
+  per call (0 to 600, default 60). If it is still not free, the answer is not an error: it has `"taken": false` and
+  who has the simulator, and the agent calls `sim_take` again to keep waiting. A borrowed simulator's answer has
+  `"taken": true`. A simulator in `neverUse` is still refused at once.
 
 ### Fixed
 - While one agent held an MCP turn, another agent of the same Claude Code session got that turn from `take` (and

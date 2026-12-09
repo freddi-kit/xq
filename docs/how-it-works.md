@@ -110,7 +110,7 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
 - **Leases.** `xq run --sim` holds simulators for the length of the job, and `xq take --sim` for the length of the
   turn. `xq sim take` holds one for `--minutes`,
   or until the process given with `--owner` exits. A simulator is lent to one holder at a time; others wait with
-  `--wait` or get an error. A job that holds a simulator can `xq sim take` it again from inside and gets its UDID
+  `--wait` or get an error. The MCP tool `sim_take` waits up to `wait` seconds per call (default 60). A job that holds a simulator can `xq sim take` it again from inside and gets its UDID
   straight away.
 - **Booting.** Borrowing a shut-down simulator boots it and waits until it is ready (`--no-boot` skips this).
 - **Idle shutdown.** The menu bar app shuts down a booted simulator after `idleShutdownMinutes` (default 3) when all
@@ -175,7 +175,7 @@ outside the lock. stdout carries only MCP messages. What the server does is logg
 | `take` | `label`, `job`, `simulators` (a list), `minutes`, `wait` (seconds, 0 to 600, default 60) | Wait for a turn and hold it, and the simulators (booted), without a command, like `xq take`. Returns the job number and the simulators' UDIDs. With `job`, keeps waiting for that turn or returns it |
 | `give` | `job` (required) | Give the turn back, and its simulators |
 | `sim_list` | | Simulators and who has them |
-| `sim_take` | `simulator`, `minutes`, `label` | Borrow a simulator and get its UDID. It is booted if needed. The lease belongs to no process and ends after `minutes` (default `leaseMinutes`) |
+| `sim_take` | `simulator`, `minutes`, `label`, `wait` (seconds, 0 to 600, default 60) | Borrow a simulator and get its UDID. It is booted if needed. The lease belongs to no process and ends after `minutes` (default `leaseMinutes`). If someone else has it, waits up to `wait` seconds; if it is still not free, the answer has `"taken": false` and who has it (no place is kept), so call it again to keep waiting |
 | `sim_give` | `simulator` | Return it (not one a running job borrowed) |
 | `policy_list`, `policy_use` | `name` | List policies, and choose one in your config file in use, like `xq policy use` |
 | `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |

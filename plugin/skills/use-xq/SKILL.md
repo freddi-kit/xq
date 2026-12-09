@@ -14,5 +14,6 @@ and follow it:
 In short: run commands with `xq run`; around work in Xcode or with Xcode's MCP tools, `take` a turn and `give` it
 back as soon as you are done; change only your own jobs. Subagents share one xq MCP server, so a turn is known by
 its job number: give `take` a label of your own, keep the number, run shell commands inside the turn with
-`XQ_JOB_ID=<number> xq run -- ...`, and call `give` with `job: <number>`. If xq is missing or does not work, tell the
-user instead of going around it.
+`XQ_JOB_ID=<number> xq run -- ...`, and call `give` with `job: <number>`. When `take` or `sim_take` answers that it
+still waits, that is not an error: call it again (`take` with `job: <number>`) to keep waiting. If xq is missing or
+does not work, tell the user instead of going around it.
