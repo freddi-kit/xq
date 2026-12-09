@@ -349,6 +349,30 @@ import Testing
         #expect(Scheduler.idleSims(&s, sims: three, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA"])
     }
 
+    /// The same goes for processes outside the simulator that name it: a helper such as idb_companion that was already
+    /// running when the simulator was given back does not keep it booted, one started later does, and an xcodebuild
+    /// (a watched process) always does
+    @Test func helpersLeftByTheHolderDoNotKeepItBooted() {
+        var c = Config()
+        c.idleShutdownMinutes = 3
+        let t0 = Date()
+        func idb(_ pid: Int32, for udid: String, startedAgo: Int) -> Proc {
+            Proc(pid: pid, ppid: 1, args: "/opt/homebrew/bin/idb_companion --udid \(udid) --grpc-domain-sock /tmp/idb/\(udid)_companion.sock",
+                 elapsed: startedAgo)
+        }
+        // All four were given back a minute ago
+        let procs = ProcTable([idb(10, for: "AAA", startedAgo: 3600), idb(11, for: "BBB", startedAgo: 30),
+                               Proc(pid: 12, ppid: 1, args: "xcodebuild test -destination id=CCC", elapsed: 3600),
+                               idb(13, for: "EEE", startedAgo: 3600)], taken: t0)
+        let four = [sims[0], sims[1], sims[2], sims[4]]
+        var s = State()
+        s.simReturned = Dictionary(uniqueKeysWithValues: four.map { ($0.udid, t0.addingTimeInterval(-60)) })
+        s.simReturned["EEE"] = nil   // never lent
+        _ = Scheduler.idleSims(&s, sims: four, procs: procs, config: c, now: t0)
+        #expect(Set(s.simIdleSince.keys) == ["AAA"], "only AAA has nothing but a helper left by its holder")
+        #expect(Scheduler.idleSims(&s, sims: four, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA"])
+    }
+
     /// Store.update notes when a simulator is given back, whatever gave it back: a lease removed, or a job that named it ending
     @Test func storeNotesWhenASimulatorIsGivenBack() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("xq-returned-\(UUID().uuidString)")
