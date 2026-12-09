@@ -210,7 +210,8 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
     [xq] #12 MyApp UI tests: note simUnknown: xcodebuild runs tests without -destination, so xq cannot tell which simulators it uses and borrows none. If it uses one, run it with --sim "<name or UDID>" (or --sim all); --no-auto-sim hides this note
     ```
 
-    The menu card of such a job says `sims unknown`;
+    The menu card of such a job says `sims unknown`. xq still watches the job while it runs, and borrows the
+    simulators it finds then (see below);
   - a simulator in `-destination` that is in `neverUse` is not borrowed (note `simNeverLent`):
     `note simNeverLent: iPhone 17e (1A2B3C4D) in -destination is never lent (neverUse in the config), so it is not borrowed`;
 
@@ -224,13 +225,35 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   `note simLent: iPhone 17e is lent to #4 by hand, so the job waits for it. If that loan is yours, run inside it (XQ_JOB_ID=4 xq run ...) or give it back (xq sim give 4)`.
 
   `--sim` always wins over `-destination`. `--sim all` borrows every simulator of this Mac except those in
-  `neverUse`, and boots none: for a script that may use any of them. `--no-auto-sim` turns off both the reading of
-  `-destination` and its notes.
+  `neverUse`, and boots none: for a script that may use any of them. `--no-auto-sim` turns off the reading of
+  `-destination`, the check while the job runs (below), and their notes.
+
+  **Found while running.** Every 5 s while an `xq run` job runs, xq looks at the processes under it (the same look
+  that measures its CPU and memory). For an `xcodebuild` or `simctl` among them, it reads the exact arguments from
+  the kernel (`KERN_PROCARGS2`), since `ps` loses the spaces in `-destination`. An `xcodebuild` with `-destination`
+  (read with the same rules as before the start) or a `simctl` command with a simulator's UDID names a simulator the
+  job uses. One that the job did not borrow and that is not yours (a loan of the job's own script or shell, whose
+  owner or taker is the job's `xq run`, under it or above it, or one named by `XQ_JOB_ID`) is noted once, in the
+  job's `notes`:
+  - free: it is lent to the job at once, for the rest of the job, and returned when the job ends. Anyone who then
+    waits for it waits for the job:
+    `[xq] #1 MyApp UI script: note simFound: iPhone 17e is used by xcodebuild -destination in this job, so it is borrowed now, for the rest of the job`;
+  - lent to someone else: xq cannot stop a running job, so both use it. It says so, and logs an error in the `sims`
+    category; the menu card says `sim conflict`:
+    `note simConflict: iPhone 17e is used by simctl in this job but is lent to #4 someone else: both use it now. Next time borrow it before the job starts (xq run --sim "iPhone 17e")`;
+  - in `neverUse`:
+    `note simNeverLent: iPhone 17e is used by simctl in this job but is never lent (neverUse in the config), so it is not borrowed`.
+
+  This is what helps a script run without `--sim` (the `simUnknown` case): its simulator is borrowed as soon as its
+  `xcodebuild` starts, instead of not at all. Borrowing before the start (`--sim`, or `-destination` on the command
+  of `xq run` itself) is still better, because a job cannot wait for a simulator once it runs. Turns (`xq take`, the
+  MCP tool `take`) run no command, so this does not apply to them; an `xq run` inside a turn is the turn's. A job
+  run with `--no-auto-sim` is not checked.
 
   **Notes.** Every note line on stderr has one shape, `[xq] #N <label>: note <kind>: <text>`, where `#N` is the job,
   or the turn it runs inside. The kinds are camelCase, like the blocker kinds: `simUnknown`, `simHeld`, `simLent`,
-  `simNeverLent` and `simNotTaken` (see [Turns without a command](#turns-without-a-command-xq-take)), so scripts and
-  agents can look for them. The job keeps them in `notes` (`[{kind, text}]`) in the state file and in the job JSON
+  `simNeverLent`, `simNotTaken` (see [Turns without a command](#turns-without-a-command-xq-take)), `simFound` and
+  `simConflict`, so scripts and agents can look for them. The job keeps them in `notes` (`[{kind, text}]`) in the state file and in the job JSON
   of the MCP tools `status` and `explain`, and `xq status` prints each as `note <kind>: <text>` under the job.
 - **Leases.** `xq run` holds its simulators for the length of the job, and `xq take --sim` for the length of the
   turn. `xq take --sim` leaves out a simulator that is already yours, and so does the MCP tool `take` for one lent

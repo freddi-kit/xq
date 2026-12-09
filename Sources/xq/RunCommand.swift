@@ -42,7 +42,7 @@ struct RunCommand: AsyncParsableCommand {
             """))
     var sims: [String] = []
 
-    @Flag(name: .customLong("no-auto-sim"), help: "Do not borrow the simulators -destination names, and do not note it when xq cannot tell.")
+    @Flag(name: .customLong("no-auto-sim"), help: "Do not borrow the simulators xq finds the command using (from -destination, or while it runs), and do not note it when xq cannot tell.")
     var noAutoSim = false
 
     @Option(help: "An Xcode .app path or version (default: XQ_XCODE, DEVELOPER_DIR, xcode-select, then the newest installed).")
@@ -281,7 +281,7 @@ struct RunCommand: AsyncParsableCommand {
             childEnv["XQ_SIM_UDIDS"] = use.joined(separator: ",")
         }
         let started = Date()
-        let meter = meterUsage(id: id, udids: udids, runner: runner)
+        let meter = meterUsage(id: id, label: lab, udids: udids, runner: runner, config: config, jobId: jobId)
         let status = await spawn(argv, env: childEnv, nice: noNice ? 0 : config.nice, runner: runner) { pid in
             update { s in
                 if let i = s.jobs.firstIndex(where: { $0.id == id }) { s.jobs[i].childPid = pid }
@@ -293,16 +293,39 @@ struct RunCommand: AsyncParsableCommand {
         throw ExitCode(status)
     }
 
-    /// Every 5 s, measure the CPU and memory used by the command and the simulators it borrowed (for the next estimate).
-    private func meterUsage(id: Int, udids: [String], runner: Runner) -> Task<Void, Never> {
+    /// Every 5 s, measure the CPU and memory used by the command and the simulators it borrowed (for the next
+    /// estimate), and look for simulators the command uses that the job did not borrow (LateSims)
+    private func meterUsage(id: Int, label lab: String, udids: [String], runner: Runner, config: Config,
+                            jobId: Int?) -> Task<Void, Never> {
         Task {
+            var simList: (sims: [Sim], at: Date) = ([], .distantPast)
+            var handled: Set<String> = []
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 guard !Task.isCancelled, let pid = runner.childPid else { continue }
                 // also count apps in simulators the script borrowed itself (sim take in uitest.sh and the like)
                 let table = await ProcTable.current()
                 let me = ProcessInfo.processInfo.processIdentifier
-                let sims = Array(Set(udids + Scheduler.simsInUse(by: id, roots: [me], state: Store.readState(), procs: table)))
+                let below = table.descendants(of: me)
+                // The exact arguments of an xcodebuild or simctl under the job (ps loses the spaces in -destination)
+                let argvs = below.filter { $0.args.contains("xcodebuild") || $0.args.contains("simctl") }
+                    .compactMap { ProcTable.arguments(of: $0.pid) }.filter(LateSims.mayName)
+                if !noAutoSim, !argvs.isEmpty {
+                    if Date().timeIntervalSince(simList.at) > 60 { simList = (await Sims.list(), Date()) }
+                    let found = LateSims.used(argvs, sims: simList.sims).filter { !handled.contains($0.sim.udid) }
+                    if !found.isEmpty {
+                        let st = Store.readState()
+                        // The script's own loans, taken above the job or inside it, are the job's to use as they are
+                        let mineAt = Set(below.map(\.pid) + [me])
+                        let mine = Set(Turn.loansAbove(me, jobId: jobId, state: st, procs: table).map(\.udid)
+                            + st.leases.filter { l in [l.ownerPid, l.taker].contains { $0.map(mineAt.contains) == true } }.map(\.udid))
+                        let notes = update { s in LateSims.borrow(found, job: id, mine: mine, config: config, in: &s) }
+                        for n in notes { say("#\(id) \(lab): \(n.line)") }
+                        handled.formUnion(found.map(\.sim.udid))
+                    }
+                }
+                let held = Store.readState().jobs.first { $0.id == id }?.sims ?? udids
+                let sims = Array(Set(held + Scheduler.simsInUse(by: id, roots: [me], state: Store.readState(), procs: table)))
                 let u = table.usage(of: pid, sims: sims)
                 Log.usage.debug("""
                     #\(id, privacy: .public): \(u.cores, format: .fixed(precision: 2), privacy: .public) cores, \

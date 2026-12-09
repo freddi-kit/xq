@@ -145,7 +145,14 @@ nothing. When xq cannot tell, it borrows none and prints a note on stderr:
 That happens for a script or fastlane, for `xcodebuild test` without `-destination`, and for a `-destination` that
 names no simulator of this Mac. Then give the simulators with `--sim` (repeatable), or `--sim all` for a job that may
 use any of them (all but `neverUse`, none booted). `--sim` always wins over `-destination`, and `--no-auto-sim` turns
-the reading and the note off.
+the reading, the check while the job runs (below) and the note off.
+
+xq also watches a job while it runs. When an `xcodebuild -destination` or a `simctl` command under it names a
+simulator the job did not borrow, a free one is borrowed then, for the rest of the job (`note simFound`), so a script
+run without `--sim` still gets its simulator once its `xcodebuild` starts. One lent to someone else cannot be taken
+back from a running job: both use it, and xq says so (`note simConflict`, and `sim conflict` on the menu card).
+Borrowing before the start is still better, since a running job cannot wait for a simulator. `--no-auto-sim` turns
+this check off.
 
 A simulator that is already yours is used as it is, not borrowed again, and the command still gets it in
 `XQ_SIM_UDID`: one that this shell or a process above it took with `xq sim take` (with or without `--owner`), or a
@@ -155,7 +162,7 @@ loan or give it back if it is yours).
 
 Every note has the shape `[xq] #N <label>: note <kind>: <text>`, where `#N` is the job, or the turn it runs inside,
 and `xq status` prints the same `note <kind>: <text>` under the job. The kinds are `simUnknown`, `simHeld`,
-`simLent`, `simNeverLent` and `simNotTaken`, so scripts and agents can look for them.
+`simLent`, `simNeverLent`, `simNotTaken`, `simFound` and `simConflict`, so scripts and agents can look for them.
 
 ### Environment variables
 

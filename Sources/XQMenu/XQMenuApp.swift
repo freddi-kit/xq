@@ -448,6 +448,8 @@ struct MenuContent: View {
         if !j.sims.isEmpty { parts.append("\(j.sims.count) \(j.sims.count == 1 ? "sim" : "sims")") }
         // xq run could not tell whether it uses a simulator, so it borrowed none
         if j.sims.isEmpty, j.simsUnknown { parts.append("sims unknown") }
+        // It uses a simulator lent to someone else (LateSims)
+        if j.notes.contains(where: { $0.kind == "simConflict" }) { parts.append("sim conflict") }
         if j.solo { parts.append("solo") }
         // A take holds the turn without a command (xq take, the MCP tool take)
         if j.isTake {

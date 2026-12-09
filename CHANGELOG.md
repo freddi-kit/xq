@@ -46,11 +46,32 @@ All notable changes to this project are listed here. The format follows
 - `xq run --sim all` borrows every simulator of this Mac except those in `neverUse`, and boots none: for a script
   that may use any simulator. `--sim` always overrides what `-destination` says. The job JSON then has
   `allSimulators: true`.
-- `xq run --no-auto-sim` neither reads `-destination` nor prints `note simUnknown`.
+- `xq run --no-auto-sim` neither reads `-destination` nor watches the running job for simulators, and does not
+  print `note simUnknown`.
 - `xq take --sim all` and `simulators: ["all"]` in the MCP tool `take` hold every simulator but those in `neverUse`,
   and boot none.
 - `xq take --no-wait` fails at once (exit code 1) if the turn cannot start now:
   `the turn cannot start now: <why>`.
+- **Simulators found while a job runs.** Every 5 s while an `xq run` job runs, xq looks at the processes under it.
+  For an `xcodebuild` or `simctl` among them, it reads the exact arguments from the kernel (`ps` loses the spaces in
+  `-destination`). An `xcodebuild` with `-destination` (read as before the start: `id=`, `name=`, `OS=`) or a
+  `simctl` command with a simulator's UDID names a simulator the job uses. One that the job did not borrow and that
+  is not yours (a loan of the job's own script or shell, or one named by `XQ_JOB_ID`) is noted once, in the job's
+  `notes`:
+  - free: it is lent to the job at once, for the rest of the job, and returned when the job ends:
+    `[xq] #1 MyApp UI script: note simFound: iPhone 17e is used by xcodebuild -destination in this job, so it is borrowed now, for the rest of the job`;
+  - lent to someone else: xq cannot stop a running job, so it says so, and logs an error in the `sims` category:
+    `note simConflict: iPhone 17e is used by simctl in this job but is lent to #4 someone else: both use it now. Next time borrow it before the job starts (xq run --sim "iPhone 17e")`.
+    The menu card of such a job says `sim conflict`;
+  - in `neverUse`:
+    `note simNeverLent: iPhone 17e is used by simctl in this job but is never lent (neverUse in the config), so it is not borrowed`.
+
+  So a script run with `xq run` without `--sim` (the `simUnknown` case) borrows its simulator as soon as its
+  `xcodebuild` starts, instead of not at all. Borrowing before the start (`--sim`, or `-destination` on the command
+  of `xq run` itself) is still better, since a running job cannot wait for a simulator. Turns (`xq take`, the MCP
+  tool `take`) run no command, so this does not apply to them; an `xq run` inside a turn is the turn's.
+  `--no-auto-sim` turns this check off too: it now means "Do not borrow the simulators xq finds the command using
+  (from -destination, or while it runs), and do not note it when xq cannot tell".
 
 ### Changed
 - Simulators borrowed without a job (`xq sim take`, the MCP tool `sim_take`) work like turns. Each simulator has its
