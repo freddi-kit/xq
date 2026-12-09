@@ -1,0 +1,99 @@
+import Foundation
+import os
+
+/// Borrowing a simulator without a job (xq sim take, the MCP tool sim_take), with the same rules as a take: a wait
+/// gets a number and keeps its place in the simulator's own line until it is lent, given up, or its waiter exits.
+/// The lease then keeps the number, and ends when it is given back, when its owner exits, or after its minutes.
+///
+/// The line is per simulator and apart from the queue of jobs, so borrowing a free simulator never waits for builds
+/// that wait for a slot. Between the two, who came first goes first (Scheduler.simWaitBlocker, Blocker.simWaited):
+/// jobs and waits take their numbers from one counter, so the lower number came first
+public enum Lending {
+    public enum Step: Equatable, Sendable {
+        /// Lent now, or earlier
+        case lent(Lease)
+        /// Not yet: why
+        case waiting(String)
+        /// Neither waiting nor lent any more (given up, or the lease was returned or ran out)
+        case gone
+    }
+
+    /// Get in line for sim. waiter: the process that waits and moves it along with step (its exit drops the wait).
+    /// owner: the lease's owner once lent
+    public static func enqueue(_ sim: Sim, label: String, minutes: Int, owner: Int32?, waiter: Int32, agent: Bool = false,
+                               taker: Int32? = nil, now: Date = Date()) throws -> SimWait {
+        let w = try Store.update { s -> SimWait in
+            let w = SimWait(id: s.nextId, udid: sim.udid, name: sim.name, label: label, waiter: waiter, owner: owner,
+                            minutes: minutes, since: now, agent: agent, taker: taker)
+            s.nextId += 1
+            s.simWaits.append(w)
+            return w
+        }
+        Log.sims.notice("#\(w.id, privacy: .public) \(label, privacy: .public) waits to borrow \(sim.name, privacy: .public) (\(sim.udid, privacy: .public))")
+        return w
+    }
+
+    /// Lend wait id its simulator if it may have it now
+    public static func step(_ id: Int, procs: ProcTable, config: Config, sims: [Sim], now: Date = Date()) throws -> Step {
+        let (step, new) = try Store.update { s -> (Step, Bool) in
+            Scheduler.tidy(&s, procs: procs, now: now)
+            if let l = s.leases.first(where: { $0.id == id }) { return (.lent(l), false) }
+            guard let w = s.simWaits.first(where: { $0.id == id }) else { return (.gone, false) }
+            if let why = Scheduler.simWaitBlocker(w, state: s, procs: procs, config: config, sims: sims) { return (.waiting(why), false) }
+            let l = Lease(udid: w.udid, name: w.name, label: w.label, until: now.addingTimeInterval(Double(w.minutes) * 60),
+                          since: now, ownerPid: w.owner, id: w.id, agent: w.agent, taker: w.taker)
+            s.simWaits.removeAll { $0.id == id }
+            s.leases.append(l)
+            return (.lent(l), true)
+        }
+        if new, case .lent(let l) = step {
+            Log.sims.notice("""
+                lent \(l.name, privacy: .public) (\(l.udid, privacy: .public)) to #\(id, privacy: .public) \
+                \(l.label, privacy: .public) for \(Int(((l.until ?? now).timeIntervalSince(now) / 60).rounded()), privacy: .public) min\
+                \(l.ownerPid.map { ", owner pid \($0)" } ?? "", privacy: .public)
+                """)
+        }
+        return step
+    }
+
+    /// Give up number id: drop the wait, or, if it was lent in the meantime, the loan it became (whoever gave it up
+    /// meant to free the simulator). It is remembered as withdrawn, so that its waiter does not get in line again
+    /// (wasWithdrawn). Returns the wait (or the loan as it waited), nil if it was neither. by: who did it, for the log
+    @discardableResult
+    public static func cancel(_ id: Int, by: String) throws -> SimWait? {
+        let w = try Store.update { s -> SimWait? in
+            var found = s.simWaits.first { $0.id == id }
+            if found == nil, let l = s.leases.first(where: { $0.id == id }) {
+                found = SimWait(id: id, udid: l.udid, name: l.name, label: l.label, waiter: 0, owner: l.ownerPid,
+                                minutes: 0, since: l.since, agent: l.agent)
+                s.leases.removeAll { $0.id == id }
+            }
+            guard let w = found else { return nil }
+            s.simWaits.removeAll { $0.id == id }
+            s.withdrawn = Array((s.withdrawn + [id]).suffix(State.withdrawnLimit))
+            return w
+        }
+        if let w {
+            Log.sims.notice("""
+                withdrew #\(w.id, privacy: .public) \(w.label, privacy: .public), waiting for \(w.name, privacy: .public) \
+                (\(by, privacy: .public))
+                """)
+        }
+        return w
+    }
+
+    /// Whether number id was given up on purpose (cancel), rather than lost when an older xq rewrote the state
+    public static func wasWithdrawn(_ id: Int) -> Bool { Store.readState().withdrawn.contains(id) }
+
+    /// The place of a wait in its simulator's line, and how many wait there
+    public static func place(of w: SimWait, in s: State) -> (place: Int, of: Int) {
+        let line = s.simWaits.filter { $0.udid == w.udid }
+        let ahead = line.filter { $0.id < w.id }.count
+        return (ahead + 1, line.count)
+    }
+
+    /// Who waits for a simulator, in order
+    public static func line(for udid: String, in s: State) -> [SimWait] {
+        s.simWaits.filter { $0.udid == udid }.sorted { $0.id < $1.id }
+    }
+}

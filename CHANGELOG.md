@@ -5,6 +5,209 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`xq run` borrows the simulators that xcodebuild's `-destination` names**, without `--sim`: by `id=`, or by
+  `name=` with `OS=` (the newest OS without it). Several `-destination` flags borrow several, the
+  `-destination=<spec>` form works too, and `xcrun` or `env` may come before `xcodebuild`. It says
+  `#12 MyApp UI tests: borrows iPhone 17e from -destination (--no-auto-sim borrows none)`. Generic destinations
+  (`generic/platform=iOS Simulator`), macOS, devices, and an `xcodebuild` without `-destination` that runs no tests
+  borrow nothing, and say nothing.
+- **Notes.** `xq run` tells about the simulators it borrows, or does not, in lines of one shape on stderr:
+  `[xq] #N <label>: note <kind>: <text>`, where `#N` is the job, or the turn it runs inside. The kinds are camelCase,
+  like the blocker kinds, so that scripts and agents can look for them:
+  - `simUnknown`: xq cannot tell which simulators the command uses, and borrows none:
+    `note simUnknown: uitest.sh is not xcodebuild, so xq cannot tell which simulators it uses and borrows none. If it uses one, run it with --sim "<name or UDID>" (or --sim all); --no-auto-sim hides this note`.
+    That happens for a command that is not `xcodebuild` (a script, fastlane), for `xcodebuild test` or
+    `test-without-building` without `-destination` (`xcodebuild runs tests without -destination`), and for a
+    `-destination` that names no simulator of this Mac. The menu card says `sims unknown`;
+  - `simHeld`: the simulator is already yours, or already borrowed by the job or turn the command runs inside, and
+    is used as it is (see below);
+  - `simLent`: a simulator in `-destination` or `--sim` is lent to someone else, so the job waits for it:
+    `note simLent: iPhone 17e is lent to #4 by hand, so the job waits for it. If that loan is yours, run inside it (XQ_JOB_ID=4 xq run ...) or give it back (xq sim give 4)`;
+  - `simNeverLent`: a simulator in `-destination` is in `neverUse`, so it is not borrowed;
+  - `simNotTaken`: inside a job or a turn, a simulator that it did not borrow is used without being borrowed (not an
+    error):
+    `note simNotTaken: iPhone 17e is not one of this job's simulators, so it is used without being borrowed (borrow it for the job: xq run --sim "iPhone 17e")`,
+    or, inside a turn,
+    `note simNotTaken: iPhone 17e is not one of this turn's simulators, so it is used without being borrowed (take the turn with it: xq take --sim "iPhone 17e")`.
+
+  The job keeps its notes as `notes: [{kind, text}]` in `state.json` and in the job JSON of the MCP tools `status`
+  and `explain`, and `xq status` prints each as `note <kind>: <text>` under the job.
+- **A simulator that is already yours is used as it is.** A loan without a job is yours when `XQ_JOB_ID` names its
+  number (`XQ_JOB_ID=13 xq run -- xcodebuild -scheme MyApp test`), when its owner (`xq sim take --owner`) is this
+  shell or a process above it, or when its taker is: the shell that ran `xq sim take`, kept in the new field `taker`
+  of leases and simulator waits in `state.json`, so a loan taken without `--owner` is still that shell's. An agent's loan (`sim_take`) is yours
+  only through `XQ_JOB_ID`, since one agent process may run several agents. When a simulator that `xq run` would
+  borrow (from `-destination` or `--sim`) is yours, the job does not borrow it again, which would wait for that loan:
+  `note simHeld: iPhone 17e is already yours (lent to #4 by hand), so the job uses it as it is`, and the command
+  still gets it in `XQ_SIM_UDID` and `XQ_SIM_UDIDS`. The same note says `turn` for `xq take --sim` and `command`
+  inside a job or a turn. Inside a job or a turn that borrowed it:
+  `note simHeld: iPhone 17e is already borrowed by this job, so the command uses it as it is` (or `this turn`).
+- `xq run --sim all` borrows every simulator of this Mac except those in `neverUse`, and boots none: for a script
+  that may use any simulator. `--sim` always overrides what `-destination` says. The job JSON then has
+  `allSimulators: true`.
+- `xq run --no-auto-sim` neither reads `-destination` nor prints `note simUnknown`.
+- `xq take --sim all` and `simulators: ["all"]` in the MCP tool `take` hold every simulator but those in `neverUse`,
+  and boot none.
+- `xq take --no-wait` fails at once (exit code 1) if the turn cannot start now:
+  `the turn cannot start now: <why>`.
+
+### Changed
+- Simulators borrowed without a job (`xq sim take`, the MCP tool `sim_take`) work like turns. Each simulator has its
+  own line, apart from the queue of jobs, so borrowing a free simulator never waits for builds that wait for a slot.
+  A wait gets a number from the same counter as jobs, and waits for one simulator are served in that order. A wait
+  with a lower number holds back a later job (`#8 Sketchbook recording waits for simulator iPhone 17e first`). A job
+  that needs the simulator (`--sim`, `-destination`, or `simulators` in the MCP tool `take`) and has a lower number
+  goes first only when it is the head of the queue and would start if it had the simulator
+  (`#12 MyApp UI tests (MyApp) needs it and is about to start`); a job that still waits for a slot, an admit or a
+  hold does not hold back the wait. A lease keeps its number. A wait is dropped when its waiter (the `xq sim take`
+  process, or the `xq mcp` server) exits.
+- A simulator is found the same way everywhere (`--sim` of `xq run` and `xq take`, `xq sim take`, `xq sim give`, and
+  the MCP tools `take`, `sim_take` and `sim_give`): by name (the newest OS wins if several share it), by UDID, or by
+  the first characters of a UDID (at least 4, naming only one simulator), such as the 8 that `xq status` shows.
+  `xq run`, `xq take` and the MCP tool `take` also take `all`. They fail with the same messages:
+  `no such simulator: X (see xq sim list)` (`(see sim_list)` in the MCP tools) and
+  `iPhone 17e (1A2B3C4D) is never lent (neverUse in the config)`, which the MCP tool `sim_take` now says too. For
+  `xq sim give` and `sim_give`, a number such as `7` or `#7` is never taken for the first characters of a UDID.
+- `xq sim take` waits in the simulator's line by default, prints
+  `#13 by hand in MyApp: waiting for iPhone 17e (place 2 of 3): <why>` when the reason changes (the place counts only
+  the waits for that simulator, as does `position` of `sim_take`), and leaves the line on `Ctrl-C`, also while the simulator boots (the loan is given
+  back). `--no-wait` fails at once instead, as `xq sim take` without `--wait` did before; `--wait` is still
+  accepted and does nothing. **A script or an agent's shell that ran `xq sim take` without `--wait` now waits
+  instead of failing.** When lent, it says
+  `#13 by hand in MyApp: borrowed iPhone 17e (iOS 26.2) for 60 min (waited 8 sec). Return it with: xq sim give 13`.
+  The default label is `by hand in <folder>`. `--owner` must be a live process id (`Keep it while this process
+  runs`; without it, the loan lasts until you give it back or the minutes end). Inside a job or a turn that
+  already borrowed the simulator (`XQ_JOB_ID`, or a shell holding `xq take --sim`), it prints the UDID at once. A
+  wait withdrawn by `xq sim give 13` or the menu's **Cancel** exits with code 143 and
+  `withdrew #13 (given up with xq sim give or the menu)`, instead of getting back in line; `state.json` keeps the
+  last 50 withdrawn numbers in `withdrawn` for this.
+- `xq sim give <key> [--force]` takes the number `xq sim take` printed (`#13`, or `13`) or the simulator. **It gives
+  back only your own**: a loan with no `--owner`, or whose owner is this shell or a process above it, and a wait of
+  an `xq sim take` run from this shell (it is withdrawn). Given the simulator, it withdraws your own wait for it when
+  you hold no loan of it; the MCP tool `sim_give` with `simulator` does the same. A job's loan (returned when the job
+  ends) and someone else's loan or wait need `--force`. A refusal exits with code 1.
+- **`xq give [N]` gives back only your own turn**: one held by this shell or a process above it, or one that still
+  waits and was started from this shell. Someone else's turn (another shell, an agent's MCP turn, or one still waiting
+  in another terminal) needs `--force`. A simulator is given back with `xq sim give`.
+- `xq take` labels a turn `by hand in <folder>` by default (was `taken by hand in <folder>`).
+- **The number of `xq wait` is now an argument**: `xq wait 12` or `xq wait '#12'` (`--job` still works). It waits for
+  that job or turn, or for that simulator wait and loan, to end. Without a number, simulator loans do not count, since
+  they can last an hour.
+- A number that is not a job in the queue is named for what it is, by `xq cancel`, `admit`, `hold`, `release`,
+  `front`, `give` and the MCP tools: a simulator's wait or loan
+  (`#13 is shots, waiting for the simulator iPhone 17e, not a job (withdraw it with xq sim give 13 or sim_give)`),
+  a finished job (`#12 MyApp tests has already ended: succeeded (see xq history)`), or
+  `#9 is not in the queue (see xq status)` (was `does not exist`).
+- Messages use a colon instead of a dash, and say where a job is in the queue:
+  `#12 MyApp tests: waiting (place 2 of 3): <why>`, `#12 MyApp tests: done, succeeded  3 min`,
+  `the policy failed: <why> (using the built-in rule)`, `waiting: ...` from `xq wait`, and `wait: <why>` from
+  `xq policy check`. `xq front`, `admit`, `hold` and `release` name the job and its place, for example
+  `moved #12 MyApp tests to the front of the queue (place 1 of 3)`.
+- Time left reads the same everywhere: `lent to #13 shots (ends in 42 min)` (was `(42 min left)`), `(20 sec left)`
+  for the start-up pause, and `or the built-in rule decides in 1 min` under the `agent` policy. A simulator in
+  `neverUse` shows `never lent` (was `never used`), and its blocker reads
+  `this simulator is never lent (neverUse in the config)`.
+- `xq status`, `xq sim list` and the MCP tools `status` and `sim_list` show who waits for each simulator
+  (`waiting: #9 MyApp UI tests, #11 Widgets screenshots`). Simulators that someone waits for are always shown. A
+  running turn shows `owner pid N`. In the state file, waits are kept in `simWaits`, and a lease has its number in
+  `id`.
+- MCP JSON. **A job has `xqRunPid` only when it has a command**; a running turn has `ownerPid` (the shell or agent
+  that holds it) and a waiting one `waiterPid` (the `xq take` or the MCP server that waits for it). A simulator's
+  `lease` has `id` (the number of an `xq sim take` or `sim_take`), `job` (the job that borrowed it with `--sim`) and
+  `agent`, and `waiting` lists `id`, `label` and `since`.
+- The MCP tool `sim_take` keeps the agent's place between calls, and the server lends (and boots) the simulator as
+  soon as it is free, even between calls. It has a new argument `job`: keep waiting for that number, or get the
+  simulator back. **Its answer is shaped like that of `take`**: `taken`, `already` (when lent), `job`
+  (`{id, label, phase, until}`, phase `waiting` or `lent`), `position` (the place in the simulator's line, while
+  waiting), `simulators` (`[{name, udid, os}]`, replacing the top-level `name`, `udid` and `os`), `until` (at the top
+  level too, once lent), and
+  `blocker` (`{kind: "simulator", text}`, was a string). The lease belongs to the agent's process: it ends with
+  `sim_give`, when the agent exits, or after `minutes`. Without `job`, `sim_take` returns the simulator borrowed or
+  waited for through the same process with the same `label`; with the default label (now
+  `an agent (MCP) in <folder>`), a second `sim_take` is refused while the first waits or is lent. A `job` of another
+  process is refused.
+- The MCP tool `sim_give` takes `job` (withdraw a wait, or return a lease) or `simulator`, and returns only
+  simulators borrowed through the agent's own process. **It no longer returns one borrowed by someone else**; a
+  person can use `xq sim give --force`. It answers `returned: [{name, udid, id}]` or `withdrew: [{id, name, udid}]`.
+- The menu bar app lists who waits for each simulator (`#14 shots waiting`), with a **Cancel** button. A simulator's
+  **Return** and a wait's **Cancel** ask first (**Keep** / **Return now**, **Keep** / **Cancel now**), like **Stop**.
+  Both do what `xq sim give --force` does, and are logged as `(menu)`.
+- Simulator waits, withdrawals and returns are logged at notice level in the `sims` category, with who did it
+  (`(xq sim give)`, `(menu)`, `(MCP)`, `(Ctrl-C)`, `(--no-wait)`).
+
+### Fixed
+- `admit` (the command, the MCP tool and the menu's button) let a job past the room check while someone who came
+  earlier waited for one of its simulators, so the job still could not start. It is now refused
+  (`#12 MyApp UI tests uses iPhone 17e, which #11 shots waits for first. Admit it once the simulator is free (see xq sim list).`).
+- The MCP tool `sim_take` on a simulator of a turn taken through the agent's own process waited for that turn. It now
+  answers at once with an error that names the turn.
+- The MCP tool `cancel` on a turn said it sent `SIGTERM`. It now answers
+  `took back #1 <label> (a turn: nothing was signalled).`, without the `signal` key.
+- `xq status` showed a turn's pid as `pid -`.
+- `xq run --sim` and `xq take --sim` on a simulator in `neverUse` exited with code 2 instead of 1.
+- UDIDs in `neverUse` are compared without case everywhere (`--sim`, `xq sim take`, `sim_take`, `xq status`), not
+  only when a job starts.
+- Under the built-in rule, while as many jobs ran as `maxSlots` (or the automatic limit) allows, the menu's header
+  and `xq status` did not say so. `xq status` now says
+  `no room for one more: 2 of at most 2 jobs at once are running`, and the menu says **Next one waits** with
+  `2 of at most 2 jobs at once are running`.
+- **xq never makes a process wait for what it, or a process above it, already holds**; such a wait never ended:
+  - `xq run` inside a job runs right away also when `XQ_JOB_ID` was cleared (a script that used `env -i`): xq sees
+    that the job's `xq run` is above it, and says `inside #1 outer, running without waiting` as before.
+  - `xq take` inside a job or a turn (`XQ_JOB_ID`, or one above the shell) fails at once with exit code 1:
+    `inside #1 outer, which already has a turn: run the work here without xq take (a new turn would wait for that one)`.
+    A second `xq take` for the same owner still prints the number of the turn it holds.
+  - A job is no longer held behind a waiting job that waits for a simulator lent to this job's own script or shell
+    (owner or taker above the job's `xq run`), when this job does not need that simulator. Before, a script that held
+    a simulator and queued its own job behind someone else's job waiting for that simulator waited until the loan ran
+    out (60 min), and then both used it. Nobody shares a simulator this way.
+  - `xq wait` inside a job or a turn fails at once with exit code 1:
+    `inside #1 outer: waiting for the queue to empty would wait for this job too, which never ends while this runs (give the number of the job to wait for: xq wait <number>)`;
+    `xq wait` with the number of that job or turn says the same without the part in parentheses. `xq wait N` also
+    fails when N waits for that job or turn, itself or through the jobs it waits behind (the same DerivedData, a
+    `--solo` job, only this job holding the slots, a simulator lent to this job or to a loan of yours):
+    `#16 waits for #15 outer, which this shell runs inside: waiting for it would never end while this runs`. For a
+    loan of yours:
+    `#1 MyApp script is yours (this shell's, or named by XQ_JOB_ID): waiting for it would never end (return it with xq sim give 1)`.
+    With an agent's turn held above the shell, `xq wait` (or `xq wait` with that turn's number) fails:
+    `#12 <label> is an agent's turn held above this shell, and the queue waits until it is given back. If it is yours, give it back first (the MCP tool give); otherwise wait for one job: xq wait <number>`.
+  - `xq sim take` of a simulator that is already yours (a helper script borrowing again) prints the UDID at once and
+    `[xq] #11 by hand: note simHeld: iPhone 17e is already yours, so it is used as it is (it is returned with this loan)`.
+    Inside a job that borrowed it, also without `XQ_JOB_ID`:
+    `[xq] #5 MyApp UI tests: note simHeld: iPhone 17e is already borrowed by #5 MyApp UI tests, so it is used as it is`.
+  - `xq sim take` inside a job or a turn (not an agent's), without `--owner`, keeps the loan for that job (its owner
+    is the job's `xq run`, or the take's owner), so it ends with the job instead of being left behind for
+    `leaseMinutes`.
+  - `xq sim take` of a simulator that an agent's turn above the shell holds says
+    `#12 <label> is an agent's turn held above this shell, and it has iPhone 17e; this waits for it. If that turn is yours, use it as it is: XQ_JOB_ID=12 xq sim take "iPhone 17e" prints it at once`.
+  - `xq take --sim` does not borrow again a simulator that is already yours, nor does the MCP tool `take` one lent
+    to a shell above the server (`xq sim take --owner`), which would wait for that loan. The turn uses it as it is
+    and keeps `note simHeld: iPhone 17e is already yours (lent to #4 by hand), so the turn uses it as it is` in its
+    notes (`xq status`, `notes` in the MCP JSON); the answer of the MCP tool `take` lists the note lines.
+  - The MCP tool `take` refuses a simulator lent or waited for through the agent's own process with `sim_take`,
+    since the turn would wait for that loan or that wait:
+    `iPhone 17e is lent to #13 screens through this agent's process (sim_take), so a turn with it would wait for that loan. If it is yours, give it back with sim_give job: 13 and take the turn with it; otherwise leave it out, or wait until it is given back`
+    and
+    `iPhone 17e is waited for by #18 screens through this agent's process (sim_take), so a turn with it would wait behind it. If it is yours, withdraw it with sim_give job: 18 and take the turn with it; otherwise leave it out`.
+  - An `xq run` nested in an ordinary job notes the simulators it uses (`simHeld` or `simNotTaken`), as one inside
+    a turn does.
+  - The MCP tool `sim_take` refuses a simulator that a turn queued through the agent's process asks for:
+    `iPhone 17e (<udid>) is asked for by the turn #2 MyApp in Xcode, queued through this agent's process. If that turn is yours, it gets the simulator when it starts (take with job: 2); otherwise wait until that turn is given back`.
+  - When the agent's process holds running turns, the waiting answer of the MCP tool `take` adds
+    ` Turns held through this agent's process: #9 MyApp in Xcode. This one may wait for them: if they are yours and done, give them back.`
+
+  - When `ps` leaves a process out, xq asks the kernel for its parent, so these checks still find what is above a
+    process.
+
+  Where xq cannot tell that a loan is yours (another shell's, or an agent's without `XQ_JOB_ID`), it still waits,
+  and says so (`note simLent`).
+- `xq guide` tells agents to run `xq run` in the background under the `agent` policy, so that they can admit their
+  own job.
+- The example in `xq run --help` and `xq guide`, `-destination id=$XQ_SIM_UDID`, did not work: the shell expands
+  `$XQ_SIM_UDID` before xq sets it. The examples now use `-destination "platform=iOS Simulator,name=iPhone 17e"`,
+  and `--sim` for a script.
+
 ## [0.3.0] - 2026-12-09
 
 ### Changed

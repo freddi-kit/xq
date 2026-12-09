@@ -189,13 +189,13 @@ struct PolicyCommand: AsyncParsableCommand {
                 let t = cfg.agentTimeoutSeconds
                 output("agent (built-in): beyond slots, each job waits until it is admitted (xq admit, or the MCP tool admit)"
                        + (t > 0 ? String(format: "; after %g s the cores rule decides", t) : ""))
-                output("the cores rule alone: " + (builtin.map { "wait — \($0.text)" } ?? "one more fits"))
+                output("the cores rule alone: " + (builtin.map { "wait: \($0.text)" } ?? "one more fits"))
                 return
             }
             guard Policy.isCustom(cfg) else {
                 let said = job.flatMap { Scheduler.blocker(for: $0.id, state: state, procs: procs, config: cfg, resources: { machine }) }
                     ?? builtin
-                output("\(Policy.name(cfg)) (built-in): " + (said.map { "wait — \($0.text)" } ?? "one more fits"))
+                output("\(Policy.name(cfg)) (built-in): " + (said.map { "wait: \($0.text)" } ?? "one more fits"))
                 return
             }
             let ctx = Policy.context(job: job, state: state, procs: procs, config: cfg, resources: machine, builtin: builtin)
@@ -206,8 +206,8 @@ struct PolicyCommand: AsyncParsableCommand {
             if let url = Policy.url(cfg) { output("\(url.path):") }
             let outcome = await Policy.decide(config: cfg, context: ctx)
             switch outcome {
-            case .decided(let d): output(d.allow ? "one more fits" + (d.reason.isEmpty ? "" : " (\(d.reason))") : "wait — \(d.reason)")
-            case .builtin: output("returned nothing → built-in rule: " + (builtin.map { "wait — \($0.text)" } ?? "one more fits"))
+            case .decided(let d): output(d.allow ? "one more fits" + (d.reason.isEmpty ? "" : " (\(d.reason))") : "wait: \(d.reason)")
+            case .builtin: output("returned nothing, so the built-in rule: " + (builtin.map { "wait: \($0.text)" } ?? "one more fits"))
             case .failed(let why): fail("the policy failed: \(why)", code: 1)
             }
         }

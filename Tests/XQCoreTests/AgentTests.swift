@@ -136,7 +136,7 @@ import Testing
         var (s, procs) = state(started: now.addingTimeInterval(-300))
         let first = Scheduler.blocker(for: 2, state: s, procs: procs, config: c, resources: { Self.roomy }, now: now)
         #expect(first == .awaitingAgent(2, 60), "the clock starts when it first waits for the agent")
-        #expect(first?.text.hasSuffix(", or the built-in rule decides in 60s") == true)
+        #expect(first?.text.hasSuffix(", or the built-in rule decides in 1 min") == true)
         Scheduler.note(first, for: 2, in: &s, now: now.addingTimeInterval(-45))
         #expect(s.jobs[1].agentWaitSince == now.addingTimeInterval(-45))
         Scheduler.note(first, for: 2, in: &s, now: now)
@@ -325,7 +325,7 @@ import Testing
             #expect(again.isError == true && text(again).contains("neither admitted nor held"))
 
             let missing = await XQMCP.call("admit", ["job": 99])
-            #expect(missing.isError == true && text(missing).contains("not waiting"))
+            #expect(missing.isError == true && text(missing).contains("is not in the queue"))
             let noJob = await XQMCP.call("admit", [:])
             #expect(noJob.isError == true)
             let unknown = await XQMCP.call("nope", nil)
@@ -389,7 +389,7 @@ import Testing
             #expect(r.isError != true, "\(text(r))")
             #expect(text(r).contains("withdrew #1 sleeper"))
             let gone = await XQMCP.call("cancel", ["job": 7])
-            #expect(gone.isError == true && text(gone).contains("does not exist"))
+            #expect(gone.isError == true && text(gone).contains("is not in the queue"))
         }
         sleeper.waitUntilExit()
         #expect(sleeper.terminationReason == .uncaughtSignal && sleeper.terminationStatus == SIGTERM)

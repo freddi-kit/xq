@@ -46,10 +46,40 @@ public enum Sims {
         return out.sorted { ($0.name, $0.runtime) < ($1.name, $1.runtime) }
     }
 
-    /// One simulator by name or UDID. If several share the name, the newest OS wins
+    /// One simulator by name, UDID, or the first characters of a UDID (as xq status shows them; it must name only
+    /// one). If several share the name, the newest OS wins
     public static func resolve(_ key: String, in sims: [Sim]) -> Sim? {
         if let s = sims.first(where: { $0.udid.caseInsensitiveCompare(key) == .orderedSame }) { return s }
-        return sims.filter { $0.name == key }.max { $0.runtime.compare($1.runtime, options: .numeric) == .orderedAscending }
+        let named = sims.filter { $0.name == key }
+        if !named.isEmpty { return named.max { $0.runtime.compare($1.runtime, options: .numeric) == .orderedAscending } }
+        guard key.count >= 4 else { return nil }
+        let prefixed = sims.filter { $0.udid.lowercased().hasPrefix(key.lowercased()) }
+        return prefixed.count == 1 ? prefixed[0] : nil
+    }
+
+    public enum PickError: Error, Equatable, CustomStringConvertible {
+        case noSuch(String)
+        case neverLent(Sim)
+
+        public var description: String {
+            switch self {
+            case .noSuch(let k): "no such simulator: \(k)"
+            case .neverLent(let s): "\(s.name) (\(s.udid.prefix(8))) is never lent (neverUse in the config)"
+            }
+        }
+    }
+
+    /// The simulators that keys name for a job or a turn (xq run --sim, xq take --sim, the MCP tool take), each once,
+    /// as resolve takes them. "all" names every simulator except those in neverUse; all is then true
+    public static func pick(_ keys: [String], in sims: [Sim], config: Config) throws(PickError) -> (sims: [Sim], all: Bool) {
+        if keys.contains(where: { $0.lowercased() == "all" }) { return (sims.filter { !config.neverLends($0.udid) }, true) }
+        var out: [Sim] = []
+        for k in keys {
+            guard let s = resolve(k, in: sims) else { throw .noSuch(k) }
+            if config.neverLends(s.udid) { throw .neverLent(s) }
+            if !out.contains(s) { out.append(s) }
+        }
+        return (out, false)
     }
 
     /// Boots the simulator if it is shut down and waits until it has finished booting (returns at once if already booted)

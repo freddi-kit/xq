@@ -31,7 +31,7 @@ extension XQMCP {
             "label": ["type": "string", "description": "What the turn is for (shown to others). Default: \"an agent (MCP) in <folder>\"."],
             "job": ["type": "integer", "description": "The job number of a turn you took with take: keep waiting for it, or get it back."],
             "simulators": ["type": "array", "items": ["type": "string"],
-                           "description": "Simulators to borrow with the turn, by name (such as \"iPhone 17e\") or UDID."],
+                           "description": "Simulators to borrow with the turn: a name (such as \"iPhone 17e\"), a UDID, or the first characters of a UDID. [\"all\"] borrows every simulator (none is booted)."],
             "minutes": ["type": "integer", "description": "The most minutes to keep the turn. Default: leaseMinutes in the config (60)."],
             "wait": ["type": "integer", "description": "Seconds to wait for the turn in this call (0 to 600). Default 60."],
         ]), annotations: steering)
@@ -62,11 +62,12 @@ extension XQMCP {
         func item(_ id: Int) -> Item? { items[id] }
     }
 
-    /// Keeps this server's waiting takes moving until the task is cancelled (runs alongside the stdio server)
+    /// Keeps this server's waiting takes, and its waits for simulators, moving until the task is cancelled (runs alongside the stdio server)
     static func moveTakes() async {
         while !Task.isCancelled {
             try? await Task.sleep(for: .seconds(2))
             _ = await moveTakesOnce()
+            await moveSimWaitsOnce()
         }
     }
 
@@ -135,20 +136,37 @@ extension XQMCP {
             } else if let one = a.string("simulators") {
                 keys = [one]
             }
-            var sims: [Sim] = []
-            var udids: [String] = []
+            var picked: (sims: [Sim], all: Bool) = ([], false)
             if !keys.isEmpty {
-                let all = await Sims.list()
-                for k in keys {
-                    guard let s = Sims.resolve(k, in: all) else { throw ToolError("no such simulator: \(k) (see sim_list)") }
-                    if config.neverUse.contains(s.udid) { throw ToolError("\(s.name) is never lent (neverUse in the config)") }
-                    if !udids.contains(s.udid) {
-                        udids.append(s.udid)
-                        sims.append(s)
-                    }
+                do { picked = try Sims.pick(keys, in: await Sims.list(), config: config) } catch {
+                    if case .noSuch = error { throw ToolError("\(error) (see sim_list)") }
+                    throw ToolError("\(error)")
                 }
             }
-            job = try Turn.enqueue(label: label, cwd: cwd, sims: udids, waiter: me, agent: true)
+            // A simulator borrowed, or waited for, with sim_take through this agent's process: the turn would wait
+            // for that loan or that wait. Several agents may share the process, so it is not taken to be this one's
+            let st = Store.readState()
+            for s in picked.sims where !picked.all {
+                if let l = st.leases.first(where: { $0.udid == s.udid && $0.agent && $0.ownerPid == owner }) {
+                    throw ToolError("""
+                        \(s.name) is lent to \(l.holder) through this agent's process (sim_take), so a turn with it would \
+                        wait for that loan. If it is yours, give it back with sim_give\(l.id.map { " job: \($0)" } ?? "") and \
+                        take the turn with it; otherwise leave it out, or wait until it is given back
+                        """)
+                }
+                if let w = st.simWaits.first(where: { $0.udid == s.udid && $0.agent && $0.waiter == me }) {
+                    throw ToolError("""
+                        \(s.name) is waited for by #\(w.id) \(w.label) through this agent's process (sim_take), so a turn \
+                        with it would wait behind it. If it is yours, withdraw it with sim_give job: \(w.id) and take the \
+                        turn with it; otherwise leave it out
+                        """)
+                }
+            }
+            // A simulator lent to a shell above this server (xq sim take --owner) is used as it is
+            let (sims, notes) = Turn.withoutLoansAbove(picked.sims, pid: me, state: st,
+                                                        procs: st.leases.isEmpty ? ProcTable([]) : await ProcTable.current())
+            job = try Turn.enqueue(label: label, cwd: cwd, sims: sims.map(\.udid), waiter: me, agent: true,
+                                   allSims: picked.all, notes: notes)
             await PendingTakes.shared.add(job.id, .init(sims: sims, hold: .init(owner: owner, minutes: minutes)))
         }
         if job.phase == .running { return taken(job, sims: await Turn.bootSims(of: job), already: true) }
@@ -175,12 +193,16 @@ extension XQMCP {
         }
         let st = Store.readState()
         let position = st.waiting.firstIndex { $0.id == job.id }.map { $0 + 1 }
+        let mineRunning = Turn.takes(owner: owner, waiter: me, in: st).filter { $0.agentTake && $0.phase == .running }
+        let held = mineRunning.isEmpty ? nil : mineRunning.map { "#\($0.id) \($0.label)" }.joined(separator: ", ")
         var json: [String: Any] = ["taken": false, "job": jobJSON(job), "position": position as Any? ?? NSNull()]
         if let why { json["blocker"] = blockerJSON(why, job: job) }
-        let text = "#\(job.id) \(job.label) waits" + (position.map { " (place \($0) of \(st.waiting.count))" } ?? "")
+        let waitText: String = "#\(job.id) \(job.label) waits" + (position.map { " (place \($0) of \(st.waiting.count))" } ?? "")
             + (why.map { ": \($0.text)" } ?? "")
             + ". Your place is kept and the turn starts as soon as it may; call take with job: \(job.id) to keep waiting, "
             + "or give with job: \(job.id) to withdraw."
+        let note = held.map { " Turns held through this agent's process: \($0). This one may wait for them: if they are yours and done, give them back." }
+        let text = waitText + (note ?? "")
         return Answer(text: text, json: json)
     }
 
@@ -188,6 +210,7 @@ extension XQMCP {
         let until = job.until.map { " until \($0.formatted(date: .omitted, time: .shortened))" } ?? ""
         var lines = [(already ? "You already hold the turn" : "You hold the turn") + ": #\(job.id) \(job.label)\(until)."]
         for s in sims { lines.append("Simulator \(s.name) (\(s.os)): \(s.udid)") }
+        for n in job.notes { lines.append(n.line) }
         lines.append("""
             Build, test and run now. Commands you run from a shell are inside the turn only with XQ_JOB_ID=\(job.id) \
             (for example `XQ_JOB_ID=\(job.id) xq run -- xcodebuild ...`); a plain `xq run` waits in the queue. \

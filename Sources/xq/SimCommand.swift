@@ -24,84 +24,162 @@ struct SimCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Borrow one simulator and print its UDID.",
             discussion: """
-                Boots it if it is shut down. The loan ends after --minutes (default: leaseMinutes in the config), \
-                or when the --owner process exits (scripts: --owner $$).
+                Each simulator has its own line, apart from the queue of jobs: if someone else has it or came first, \
+                this waits for it (--no-wait fails instead), and Ctrl-C gets out of line. A job that needs it and \
+                came earlier goes first, and so does this before a job that comes later. Boots it if it is shut \
+                down. The loan ends with xq sim give, after --minutes (default: leaseMinutes in the config), or when \
+                the --owner process exits (scripts: --owner $$).
                 """)
 
-        @Argument(help: "Simulator name or UDID.")
+        @Argument(help: "A simulator: its name, UDID, or the first characters of its UDID.")
         var simulator: String
 
-        @Option(name: [.customLong("label"), .customShort("l")], help: "Who borrows it and why.")
+        @Option(name: [.customLong("label"), .customShort("l")], help: "Who borrows it and why (default: \"by hand in <folder>\").")
         var label: String?
 
-        @Option(help: "Minutes to borrow it for.")
+        @Option(help: "Minutes to borrow it for at most (default: leaseMinutes in the config).")
         var minutes: Int?
 
-        @Flag(help: "Wait until it can be lent instead of failing.")
+        @Flag(name: .customLong("no-wait"), help: "Fail at once if it cannot be lent now, instead of waiting.")
+        var noWait = false
+
+        @Flag(help: .hidden)
         var wait = false
 
-        @Option(help: "Return it when this process exits.")
+        @Option(help: "Keep it while this process runs (default: until you give it back or the minutes end).")
         var owner: Int32?
 
         @Flag(name: .customLong("no-boot"), help: "Do not boot it.")
         var noBoot = false
 
+        func validate() throws {
+            if let minutes, minutes <= 0 { throw ValidationError("--minutes must be more than 0") }
+            if let owner, owner <= 1 { throw ValidationError("--owner must be a process id") }
+        }
+
         func run() async throws {
             let minutes = self.minutes ?? Store.config().leaseMinutes
+            if let owner, Darwin.kill(owner, 0) != 0, errno == ESRCH { fail("no process \(owner) to keep the simulator for", code: 1) }
             let sims = await Sims.list()
-            guard let sim = Sims.resolve(simulator, in: sims) else { fail("no such simulator: \(simulator)") }
+            guard let sim = Sims.resolve(simulator, in: sims) else { fail("no such simulator: \(simulator) (see xq sim list)") }
             let lab = label ?? "by hand in \((FileManager.default.currentDirectoryPath as NSString).lastPathComponent)"
-            // inside xq run --sim: a simulator the job already borrowed is used as it is
-            let parentJob = ProcessInfo.processInfo.environment["XQ_JOB_ID"].flatMap(Int.init)
-            if let j = parentJob, Store.readState().leases.contains(where: { $0.udid == sim.udid && $0.jobId == j }) {
-                say("\(sim.name) is already borrowed by #\(j); using it as it is")
+            // Inside a job or a turn that already borrowed it (xq run --sim, xq take --sim), or lent already to this
+            // shell or a process above it (xq sim take --owner $$ in a script): used as it is. Waiting for it would
+            // wait for a loan that ends only after this does
+            let st = Store.readState()
+            let procs = st.running.isEmpty && st.leases.isEmpty ? ProcTable([]) : await ProcTable.current()
+            let jobId = ProcessInfo.processInfo.environment["XQ_JOB_ID"].flatMap(Int.init)
+            let parent = Turn.inside(getpid(), jobId: jobId, state: st, procs: procs)
+            if let parent, let l = st.leases.first(where: { $0.udid == sim.udid && $0.jobId == parent.id }) {
+                say("#\(parent.id) \(parent.label): " + Job.Note("simHeld", "\(sim.name) is already borrowed by \(l.holder), so it is used as it is").line)
                 output(sim.udid)
                 return
             }
-            var last = ""
-            let owner = self.owner
-            while true {
-                let procs = await ProcTable.current()
-                let cfg = Store.config()
-                let why: String?
+            if let l = Turn.loansAbove(getpid(), jobId: jobId, state: st, procs: procs).first(where: { $0.udid == sim.udid }) {
+                say("\(l.holder): " + Job.Note("simHeld", "\(sim.name) is already yours, so it is used as it is "
+                                               + "(it is returned with this loan)").line)
+                output(sim.udid)
+                return
+            }
+            if Store.config().neverLends(sim.udid) { fail("\(Sims.PickError.neverLent(sim))", code: 1) }
+            // An agent's turn above this shell holds it: entered only with XQ_JOB_ID, as with xq run. Say so, in case
+            // that turn is this agent's
+            for t in Turn.agentTakes(above: getpid(), state: st, procs: procs) where t.sims.contains(sim.udid) {
+                say("#\(t.id) \(t.label) is an agent's turn held above this shell, and it has \(sim.name); this waits for it. "
+                    + "If that turn is yours, use it as it is: XQ_JOB_ID=\(t.id) xq sim take \"\(sim.name)\" prints it at once")
+            }
+            // Inside a job or a turn, the loan is kept while it runs (unless --owner says otherwise), so that nothing
+            // is left behind and the job's commands use the simulator as their own
+            let owner = self.owner ?? parent.flatMap { $0.agentTake ? nil : $0.wrapperPid }
+            func enqueue() -> SimWait {
                 do {
-                    why = try Control.lend(sim, label: lab, minutes: minutes, owner: owner, sims: sims, procs: procs, config: cfg)
+                    return try Lending.enqueue(sim, label: lab, minutes: minutes, owner: owner, waiter: getpid(), taker: getppid())
                 } catch {
                     fail("cannot write the state: \(error)")
                 }
-                guard let why else { break }
-                if !wait || cfg.neverUse.contains(sim.udid) { fail("\(sim.name) cannot be lent — \(why)", code: 1) }
-                if why != last { say("\(sim.name): waiting — \(why)"); last = why }
-                try? await Task.sleep(for: .seconds(3))
+            }
+            var w = enqueue()
+            let runner = Runner()
+            runner.jobId = w.id
+            let current = Current(w.id)
+            // Ctrl-C while it waits, or while the simulator boots: give it up (the loan too, if it was just lent)
+            runner.withdraw = { _ = try? Lending.cancel(current.id, by: "Ctrl-C") }
+            runner.install()
+            var last = ""
+            let start = Date()
+            var lease: Lease?
+            while lease == nil {
+                let step: Lending.Step
+                do {
+                    step = try Lending.step(w.id, procs: await ProcTable.current(), config: Store.config(), sims: sims)
+                } catch {
+                    fail("cannot write the state: \(error)")
+                }
+                switch step {
+                case .lent(let l): lease = l
+                case .gone:
+                    // Given up by xq sim give or the menu (they also send SIGTERM, which may not have come)
+                    if Lending.wasWithdrawn(w.id) { fail("withdrew #\(w.id) (given up with xq sim give or the menu)", code: 143) }
+                    // Lost: an older xq rewrote the state without the line. Get in line again
+                    let old = w.id
+                    w = enqueue()
+                    current.id = w.id
+                    runner.jobId = w.id
+                    say("#\(old) lost its place in the line for \(sim.name) (an older xq rewrote the state); waiting again as #\(w.id)")
+                    last = ""
+                case .waiting(let why):
+                    if noWait {
+                        _ = try? Lending.cancel(w.id, by: "--no-wait")
+                        fail("\(sim.name) cannot be lent now: \(why)", code: 1)
+                    }
+                    if why != last {
+                        let place = Lending.place(of: w, in: Store.readState())
+                        say("#\(w.id) \(lab): waiting for \(sim.name) (place \(place.place) of \(place.of)): \(why)")
+                        last = why
+                    }
+                    try? await Task.sleep(for: .seconds(2))
+                }
             }
             if !noBoot, await Sims.list().first(where: { $0.udid == sim.udid })?.booted == false {
                 say("booting \(sim.name)")
                 await Sims.boot(sim.udid, xcode: try? await Xcodes.resolve())
             }
-            say("borrowed \(sim.name) (\(sim.os)) for \(minutes) min. Return it with: xq sim give \(sim.udid.prefix(8))")
-            Log.sims.notice("""
-                lent \(sim.name, privacy: .public) (\(sim.udid, privacy: .public)) to \(lab, privacy: .public) \
-                for \(minutes, privacy: .public) min\(owner.map { ", owner pid \($0)" } ?? "", privacy: .public)
-                """)
+            let waited = Int(Date().timeIntervalSince(start))
+            say("#\(w.id) \(lab): borrowed \(sim.name) (\(sim.os)) for \(minutes) min" + (waited >= 2 ? " (waited \(Format.duration(waited)))" : "")
+                + ". Return it with: xq sim give \(w.id)")
             output(sim.udid)
         }
     }
 
-    struct Give: ParsableCommand {
-        static let configuration = CommandConfiguration(abstract: "Return a borrowed simulator.")
+    struct Give: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Return a borrowed simulator, or withdraw a wait for one.",
+            discussion: """
+                Gives back your own: a loan with no --owner, or whose owner is this shell or a process above it, and \
+                a wait of an xq sim take run from this shell. One that a job borrowed (it is returned when the job \
+                ends), or that someone else holds or waits for (an agent, another script), needs --force.
+                """)
 
-        @Argument(help: "Simulator name or UDID (a prefix is enough).")
+        @Argument(help: "The number xq sim take printed (#13), or the simulator's name, UDID, or the first characters of its UDID.")
         var simulator: String
 
-        @Flag(help: "Also return one that a running job borrowed.")
+        @Flag(help: "Also give back one that a job or someone else has, or a wait of someone else.")
         var force = false
 
-        func run() throws {
+        func run() async throws {
+            let table = await ProcTable.current()
+            let above = Set(table.ancestors(of: getpid()))
+            let mine = { (pid: Int32?) in pid.map { above.contains($0) || table.dead($0) } ?? true }
             do {
-                let hits = try Control.give(simulator, force: force)
-                say("returned " + hits.map(\.name).joined(separator: ", "))
-            } catch XQError.sim(let why) {
-                fail(why + (why.contains("borrowed by the job") ? " (use --force to return it)" : ""), code: 1)
+                let given = try Control.giveSim(simulator, force: force, mine: { mine($0.ownerPid) },
+                                                mineWait: { w in table.ancestors(of: w.waiter).contains(getppid()) },
+                                                by: force ? "xq sim give --force" : "xq sim give")
+                say(given.text)
+            } catch let r as Control.GiveRefusal {
+                switch r {
+                case .notBorrowed: fail("\(r) (see xq sim list)", code: 1)
+                case .byJob, .someoneElse: fail("\(r) (use --force to give it back anyway)", code: 1)
+                }
             } catch {
                 fail("\(error)")
             }
@@ -110,7 +188,7 @@ struct SimCommand: AsyncParsableCommand {
 
     struct Idle: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Shut down unused simulators now (what the menu bar does every 15 s).",
+            abstract: "Shut down unused simulators now (what the menu bar app does every 15 s while open, every minute while closed).",
             discussion: "Ones not yet unused for idleShutdownMinutes show how long is left.")
 
         func run() async throws {
@@ -145,5 +223,16 @@ struct SimCommand: AsyncParsableCommand {
             }
             if !yes { say("listed only. To shut them down: xq sim tidy --yes") }
         }
+    }
+}
+
+/// The number of the wait a signal withdraws (it changes if the wait has to get in line again)
+final class Current: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Int
+    init(_ id: Int) { value = id }
+    var id: Int {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
     }
 }

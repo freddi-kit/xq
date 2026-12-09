@@ -122,21 +122,8 @@ public enum XQMCP {
              inputSchema: schema(["job": job], required: ["job"]), annotations: destructive),
         Tool(name: "sim_list", description: "All simulators: booted or not, who has borrowed each one, and which are used outside xq.",
              inputSchema: schema(), annotations: readOnly),
-        Tool(name: "sim_take", description: """
-            Borrow a simulator by name or UDID and get its UDID. Nobody else gets it until you give it back with \
-            sim_give or the lease ends after `minutes`. Boots it if it is shut down (that can take a while). If \
-            someone else has it, waits up to `wait` seconds for it; if it is still not free, the answer says who \
-            has it, and you call sim_take again to keep waiting. No place is kept between calls.
-            """,
-             inputSchema: schema([
-                "simulator": ["type": "string", "description": "A simulator name (such as \"iPhone 17e\") or UDID."],
-                "minutes": ["type": "integer", "description": "How long to keep it. Default: leaseMinutes in the config (60)."],
-                "label": ["type": "string", "description": "Who has it and why (shown to others). Default: \"an agent (MCP)\"."],
-                "wait": ["type": "integer", "description": "Seconds to wait for it in this call (0 to 600). Default 60."],
-             ], required: ["simulator"]), annotations: steering),
-        Tool(name: "sim_give", description: "Return a simulator borrowed with sim_take (or xq sim take). One borrowed by a running job is not returned.",
-             inputSchema: schema(["simulator": ["type": "string", "description": "Name, UDID, or the first characters of the UDID."]],
-                                 required: ["simulator"]), annotations: steering),
+        simTakeTool,
+        simGiveTool,
         Tool(name: "policy_list", description: """
             The policies that can be chosen and the one in use. A policy decides whether one more job may start \
             beyond `slots`: built-in ones (cores, sims, agent) and JavaScript scripts.
@@ -226,8 +213,12 @@ public enum XQMCP {
             return steered(job, "moved #\(job.id) \(job.label) to the front of the queue.")
         case "cancel":
             let job = try Control.cancel(try a.job(), by: by)
+            // A take runs no command: it is taken back, and nothing is signalled
+            if job.isTake {
+                return Answer(text: "took back #\(job.id) \(job.label) (a turn: nothing was signalled).", json: ["job": jobJSON(job)])
+            }
             let what = job.phase == .running ? "asked #\(job.id) \(job.label) to stop (SIGTERM to its xq run)"
-                : "withdrew #\(job.id) \(job.label) from the queue"
+                : "withdrew #\(job.id) \(job.label) from the queue (SIGTERM to its waiting xq run)"
             return Answer(text: what + ".", json: ["job": jobJSON(job), "signal": "SIGTERM"])
         case "sim_list":
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
@@ -242,10 +233,7 @@ public enum XQMCP {
         case "sim_take":
             return try await takeSim(a)
         case "sim_give":
-            guard let key = a.string("simulator") else { throw ToolError("give the simulator") }
-            let hits = try Control.give(key, force: false)
-            return Answer(text: "returned " + hits.map(\.name).joined(separator: ", "),
-                          json: ["returned": hits.map { ["name": $0.name, "udid": $0.udid] }])
+            return try await giveSim(a)
         case "policy_list":
             return policies()
         case "policy_use":
@@ -280,41 +268,6 @@ public enum XQMCP {
         let position = state.waiting.firstIndex { $0.id == job.id }.map { $0 + 1 }
         return Answer(text: text + (position.map { " Place in the queue: \($0) of \(state.waiting.count)." } ?? ""),
                       json: ["job": jobJSON(job), "position": position as Any? ?? NSNull()])
-    }
-
-    static func takeSim(_ a: Arguments) async throws -> Answer {
-        guard let key = a.string("simulator") else { throw ToolError("give the simulator") }
-        let sims = await Sims.list()
-        guard let sim = Sims.resolve(key, in: sims) else { throw ToolError("no such simulator: \(key) (see sim_list)") }
-        let config = Store.config()
-        let minutes = a.int("minutes") ?? config.leaseMinutes
-        guard minutes > 0 else { throw ToolError("minutes must be more than 0") }
-        let label = a.string("label") ?? "an agent (MCP)"
-        if config.neverUse.contains(sim.udid) { throw ToolError("\(sim.name) is never lent (neverUse in the config)") }
-        let wait = min(max(a.int("wait") ?? 60, 0), 600)
-        let deadline = Date().addingTimeInterval(Double(wait))
-        var waited = false
-        while true {
-            let procs = await ProcTable.current()
-            guard let why = try Control.lend(sim, label: label, minutes: minutes, owner: nil, sims: sims, procs: procs,
-                                             config: Store.config()) else { break }
-            if Date() >= deadline {
-                return Answer(text: "\(sim.name) is not free: \(why). Call sim_take again to keep waiting.",
-                              json: ["taken": false, "name": sim.name, "udid": sim.udid, "blocker": why])
-            }
-            waited = true
-            try? await Task.sleep(for: .seconds(2))
-        }
-        Log.sims.notice("""
-            lent \(sim.name, privacy: .public) (\(sim.udid, privacy: .public)) to \(label, privacy: .public) \
-            for \(minutes, privacy: .public) min (MCP)
-            """)
-        // Read again: while this call waited, whoever had it may have booted or shut it down
-        let booted = waited ? await Sims.list().first(where: { $0.udid == sim.udid })?.booted ?? sim.booted : sim.booted
-        if !booted { await Sims.boot(sim.udid, xcode: try? await Xcodes.resolve()) }
-        return Answer(text: "\(sim.udid)\nborrowed \(sim.name) (\(sim.os)) for \(minutes) min. Give it back with sim_give.",
-                      json: ["taken": true, "udid": sim.udid, "name": sim.name, "os": sim.os, "minutes": minutes,
-                             "until": iso(Date().addingTimeInterval(Double(minutes) * 60))])
     }
 
     // MARK: Answers (pure, for the tests)
@@ -365,7 +318,7 @@ public enum XQMCP {
         let waiting = state.waiting
         var job: Job?
         if let id {
-            guard let j = state.jobs.first(where: { $0.id == id }) else { throw ToolError("#\(id) does not exist (see status)") }
+            guard let j = state.jobs.first(where: { $0.id == id }) else { throw ToolError(Control.missing(id, in: state)) }
             if j.phase == .running { throw ToolError("#\(id) \(j.label) is already running") }
             job = j
         } else {
@@ -449,13 +402,15 @@ public enum XQMCP {
     static func jobJSON(_ j: Job, now: Date = Date()) -> [String: Any] {
         var o: [String: Any] = [
             "id": j.id, "label": j.label, "project": j.project, "folder": j.cwd, "command": Format.command(j.argv),
-            "phase": j.phase.rawValue, "xqRunPid": Int(j.wrapperPid), "simulators": j.sims, "solo": j.solo,
+            "phase": j.phase.rawValue, "simulators": j.sims, "solo": j.solo,
             "created": iso(j.created), "waitedSeconds": Int((j.started ?? now).timeIntervalSince(j.created)),
         ]
         if let s = j.started {
             o["started"] = iso(s)
             o["runningSeconds"] = Int(now.timeIntervalSince(s))
         }
+        // A running take's pid is its owner (a shell or the agent); a waiting one's is the process that waits for it
+        o[j.isTake ? (j.phase == .running ? "ownerPid" : "waiterPid") : "xqRunPid"] = Int(j.wrapperPid)
         if j.isTake {
             o["take"] = true
             if j.agentTake { o["agentTake"] = true }
@@ -463,6 +418,8 @@ public enum XQMCP {
             if let u = j.until { o["until"] = iso(u) }
         }
         if let x = j.xcode { o["xcode"] = x.short }
+        if j.allSims { o["allSimulators"] = true }
+        if !j.notes.isEmpty { o["notes"] = j.notes.map { ["kind": $0.kind, "text": $0.text] } }
         if let u = j.usage, u.samples > 0 {
             o["usage"] = ["cores": u.cores, "gb": u.gb, "avgCores": u.avgCores, "peakGB": u.peakGB]
         }
@@ -500,9 +457,15 @@ public enum XQMCP {
             if let j = l.jobId { lease["job"] = j }
             if let u = l.until { lease["until"] = iso(u) }
             if let p = l.ownerPid { lease["ownerPid"] = Int(p) }
+            if let n = l.id { lease["id"] = n }
+            if l.agent { lease["agent"] = true }
             o["lease"] = lease
         } else if let p = snap.simUsers[s.udid] {
             o["usedOutsideXq"] = ["pid": Int(p.pid), "name": p.displayName]
+        }
+        let waits = Lending.line(for: s.udid, in: snap.state)
+        if !waits.isEmpty {
+            o["waiting"] = waits.map { ["id": $0.id, "label": $0.label, "since": iso($0.since)] as [String: Any] }
         }
         return o
     }

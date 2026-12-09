@@ -58,9 +58,16 @@ struct StatusCommand: AsyncParsableCommand {
 struct WaitCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "wait",
-        abstract: "Wait until everything (or one job) is done, including xcodebuild running outside xq.")
+        abstract: "Wait until no job runs or waits, including xcodebuild running outside xq, or until one number is done.",
+        discussion: """
+            With a number, waits for that job or turn to end, or for that simulator's wait and loan (xq sim take) to \
+            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour.
+            """)
 
-    @Option(help: "Wait only for this job number.")
+    @Argument(help: "Wait only for this number (a job, a turn, or a simulator loan).")
+    var number: JobNumber?
+
+    @Option(help: .hidden)
     var job: Int?
 
     @Option(help: "Seconds the queue must stay empty before it counts as idle (covers gaps between devices).")
@@ -70,11 +77,44 @@ struct WaitCommand: AsyncParsableCommand {
         var last = ""
         var quietSince: Date?
         let start = Date()
+        let job = number?.id ?? self.job
+        // Inside a job or a turn, or holding a loan: waiting for it, or for the whole queue (which waits for it too),
+        // would never end
+        let st = Store.readState()
+        if !st.running.isEmpty || !st.leases.isEmpty {
+            let procs = await ProcTable.current()
+            let jobId = ProcessInfo.processInfo.environment["XQ_JOB_ID"].flatMap(Int.init)
+            if let own = Turn.inside(getpid(), jobId: jobId, state: st, procs: procs), job == nil || job == own.id {
+                fail("inside #\(own.id) \(own.label): waiting for \(job == nil ? "the queue to empty" : "it") would wait for "
+                     + "this \(own.isTake ? "turn" : "job") too, which never ends while this runs"
+                     + (job == nil ? " (give the number of the job to wait for: xq wait <number>)" : ""), code: 1)
+            }
+            let loans = Turn.loansAbove(getpid(), jobId: jobId, state: st, procs: procs)
+            if let job, let l = loans.first(where: { $0.id == job }) {
+                fail("\(l.holder) is yours (this shell's, or named by XQ_JOB_ID): waiting for it would never end "
+                     + "(return it with xq sim give \(job))", code: 1)
+            }
+            let own = Turn.inside(getpid(), jobId: jobId, state: st, procs: procs)
+            if let job, Scheduler.waitsOn(job, own: own, loans: loans, state: st, procs: procs, config: Store.config()) {
+                let what = own.map { "#\($0.id) \($0.label), which this shell runs inside" } ?? "a simulator loan this shell holds"
+                fail("#\(job) waits for \(what): waiting for it would never end while this runs", code: 1)
+            }
+            // An agent's turn above this shell: entered only with XQ_JOB_ID, so it is not known to be this one's. If
+            // it is, waiting for the queue to empty, or for that turn, would never end
+            for t in Turn.agentTakes(above: getpid(), state: st, procs: procs) where job == nil || job == t.id {
+                fail("#\(t.id) \(t.label) is an agent's turn held above this shell, and \(job == nil ? "the queue waits" : "it is held") "
+                     + "until it is given back. If it is yours, give it back first (the MCP tool give); otherwise wait for "
+                     + "one job: xq wait <number>", code: 1)
+            }
+        }
         while true {
             let snap = await Snapshot.take(sims: false, policy: false)
             let busy: String?
             if let job {
-                busy = snap.state.jobs.first { $0.id == job }.map { "#\($0.id) \($0.label) (\($0.phase == .running ? "running" : "waiting"))" }
+                let st = snap.state
+                busy = st.jobs.first { $0.id == job }.map { "#\($0.id) \($0.label) (\($0.phase == .running ? "running" : "waiting"))" }
+                    ?? st.simWaits.first { $0.id == job }.map { "#\($0.id) \($0.label) (waiting for \($0.name))" }
+                    ?? st.leases.first { $0.id == job }.map { "\($0.holder) (has \($0.name))" }
             } else if !snap.idle {
                 var parts = snap.state.running.map { "#\($0.id) \($0.label)" }
                 if !snap.state.waiting.isEmpty { parts.append("\(snap.state.waiting.count) waiting") }
@@ -85,7 +125,7 @@ struct WaitCommand: AsyncParsableCommand {
             }
             if let busy {
                 quietSince = nil
-                if busy != last { say("waiting — \(busy)"); last = busy }
+                if busy != last { say("waiting: \(busy)"); last = busy }
             } else {
                 if job != nil { break }
                 if quietSince == nil { quietSince = Date() }
@@ -110,7 +150,12 @@ struct JobNumber: ExpressibleByArgument {
 
 struct CancelCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "cancel", abstract: "Stop a running job, or withdraw a waiting one.")
+        commandName: "cancel", abstract: "Stop a running job, or withdraw a waiting one. A turn is taken back.",
+        discussion: """
+            A job's xq run gets SIGTERM and passes it to the command. A turn (xq take, the MCP tool take) runs no \
+            command: it is taken back, and nothing is signalled. A simulator's wait or loan is given back with xq \
+            sim give instead.
+            """)
 
     @Argument(help: "Job number (see xq status).")
     var job: JobNumber
@@ -143,6 +188,13 @@ struct CancelCommand: AsyncParsableCommand {
     }
 }
 
+/// Change a waiting job and say what changed, with its place in the queue (as the MCP tools say it)
+func steer(_ change: () throws -> Job, _ text: (Job) -> String) {
+    let job: Job
+    do { job = try change() } catch { fail("\(error)", code: 1) }
+    say(text(job) + placeText(job.id, in: Store.readState()))
+}
+
 struct FrontCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "front", abstract: "Move a waiting job to the front of the queue (running jobs are not stopped).")
@@ -151,8 +203,7 @@ struct FrontCommand: ParsableCommand {
     var job: JobNumber
 
     func run() throws {
-        do { try Control.front(job.id, by: "xq front") } catch { fail("\(error)", code: 1) }
-        say("moved #\(job.id) to the front")
+        steer({ try Control.front(job.id, by: "xq front") }) { "moved #\($0.id) \($0.label) to the front of the queue" }
     }
 }
 
@@ -173,8 +224,9 @@ struct AdmitCommand: ParsableCommand {
     var reason: String?
 
     func run() throws {
-        do { try Control.admit(job.id, reason: reason, by: "xq admit") } catch { fail("\(error)", code: 1) }
-        say("admitted #\(job.id): it starts when its turn comes, without the room check")
+        steer({ try Control.admit(job.id, reason: reason, by: "xq admit") }) {
+            "admitted #\($0.id) \($0.label): it starts when its turn comes, without the room check"
+        }
     }
 }
 
@@ -191,8 +243,7 @@ struct HoldCommand: ParsableCommand {
     var reason: String
 
     func run() throws {
-        do { try Control.hold(job.id, reason: reason, by: "xq hold") } catch { fail("\(error)", code: 1) }
-        say("held #\(job.id): \(reason)")
+        steer({ try Control.hold(job.id, reason: reason, by: "xq hold") }) { "held #\($0.id) \($0.label): \(reason)" }
     }
 }
 
@@ -204,8 +255,7 @@ struct ReleaseCommand: ParsableCommand {
     var job: JobNumber
 
     func run() throws {
-        do { try Control.release(job.id, by: "xq release") } catch { fail("\(error)", code: 1) }
-        say("released #\(job.id): the policy decides again")
+        steer({ try Control.release(job.id, by: "xq release") }) { "released #\($0.id) \($0.label): the policy decides again" }
     }
 }
 

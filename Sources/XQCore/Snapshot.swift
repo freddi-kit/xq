@@ -80,9 +80,9 @@ public struct Snapshot: Sendable {
     /// Nothing is running or waiting
     public var idle: Bool { state.jobs.isEmpty && foreign.isEmpty }
 
-    /// Simulators worth showing: booted, leased, in use outside xq, or named in the settings
+    /// Simulators worth showing: booted, leased or waited for, in use outside xq, or named in the settings
     public var notableSims: [Sim] {
-        let leased = Set(state.leases.map(\.udid))
+        let leased = Set(state.leases.map(\.udid) + state.simWaits.map(\.udid))
         let listed = Set(config.neverUse + config.keepBooted)
         return sims.filter { $0.booted || leased.contains($0.udid) || simUsers[$0.udid] != nil || listed.contains($0.udid) }
     }
@@ -108,7 +108,7 @@ public struct Snapshot: Sendable {
         let name = Policy.label(config) ?? ""
         switch policy {
         case .decided(let d): return d.allow ? "room for one more (\(name)\(d.reason.isEmpty ? "" : ": " + d.reason))" : "no room for one more: \(d.reason) (\(name))"
-        case .failed(let why): return "policy failed — \(why) (using the built-in rule). " + builtinRoomText
+        case .failed(let why): return "policy failed: \(why) (using the built-in rule). " + builtinRoomText
         case .builtin: return builtinRoomText
         }
     }
@@ -124,6 +124,7 @@ public struct Snapshot: Sendable {
         case .decided(let d): return (d.allow, d.reason)
         case .failed(let why): return (false, "policy failed: \(why)")
         case .builtin:
+            if let full = fullText { return (false, full) }
             let e = Planner.estimate(for: state.waiting.first, history: state.history, config: config, resources: resources)
             if let why = Planner.shortage(e, config: config, resources: resources, ownCores: ownCores, buildCores: buildCores) { return (false, why) }
             return (true, e.text)
@@ -143,8 +144,16 @@ public struct Snapshot: Sendable {
         return "one more starts when an agent or a person admits it (xq admit, or the MCP tool admit)"
     }
 
+    /// Set when the most jobs at once (maxSlots, or the automatic limit) are running: no more start, whatever the
+    /// machine says (as Scheduler.roomBlocker decides)
+    var fullText: String? {
+        let top = Planner.capacity(config: config, resources: resources, history: state.history).slots
+        return occupied >= top ? "\(occupied) of at most \(top) jobs at once are running" : nil
+    }
+
     /// "One more" under the built-in rule
     var builtinRoomText: String {
+        if let full = fullText { return "no room for one more: " + full }
         let e = Planner.estimate(for: state.waiting.first, history: state.history, config: config, resources: resources)
         if let why = Planner.shortage(e, config: config, resources: resources, ownCores: ownCores, buildCores: buildCores) { return "no room for one more: " + why }
         let used = Planner.bySims(config) ? "" : Planner.buildsOnly(config)
@@ -208,13 +217,13 @@ public enum Format {
 
     public static func simLine(_ sim: Sim, in snap: Snapshot) -> String {
         var tags: [String] = [sim.booted ? "booted" : "shut down"]
-        if snap.config.neverUse.contains(sim.udid) { tags.append("never used") }
+        if snap.config.neverLends(sim.udid) { tags.append("never lent") }
         if snap.config.keepBooted.contains(sim.udid) { tags.append("kept booted") }
         if let l = snap.lease(sim.udid) {
-            tags.append("lent to \(l.label)" + (l.until.map { " (\(duration(Int($0.timeIntervalSinceNow))) left)" } ?? ""))
+            tags.append("lent to \(l.holder)" + (l.until.map { " (ends in \(duration(max(0, Int($0.timeIntervalSinceNow)))))" } ?? ""))
         } else if let p = snap.simUsers[sim.udid] {
             tags.append("outside xq: \(p.displayName) pid \(p.pid)")
-        } else if !snap.config.neverUse.contains(sim.udid) {
+        } else if !snap.config.neverLends(sim.udid) {
             tags.append("free")
             // Unused: how long until it is shut down (the menu bar app shuts it down)
             if sim.booted, snap.config.idleShutdownMinutes > 0, let since = snap.state.simIdleSince[sim.udid] {
@@ -222,6 +231,8 @@ public enum Format {
                 tags.append("shutdown in \(duration(max(0, Int(left))))")
             }
         }
+        let line = Lending.line(for: sim.udid, in: snap.state)
+        if !line.isEmpty { tags.append("waiting: " + line.map { "#\($0.id) \($0.label)" }.joined(separator: ", ")) }
         return "\(sim.name) (\(sim.os)) \(sim.udid.prefix(8))  " + tags.joined(separator: ", ")
     }
 
@@ -234,7 +245,9 @@ public enum Format {
         out.append("  \(snap.roomText)")
         out.append("Running:" + (st.running.isEmpty ? " none" : ""))
         for j in st.running {
-            out.append("  #\(j.id) \(j.label) (\(j.project))  \(since(j.started))  pid \(j.childPid.map(String.init) ?? "-")" + (j.xcode.map { "  \($0.short)" } ?? "")
+            // A take runs no command: its pid is its owner's (the shell or the agent that holds it)
+            let pid = j.isTake ? "owner pid \(j.wrapperPid)" : "pid \(j.childPid.map(String.init) ?? "-")"
+            out.append("  #\(j.id) \(j.label) (\(j.project))  \(since(j.started))  \(pid)" + (j.xcode.map { "  \($0.short)" } ?? "")
                 + (j.solo ? "  solo" : ""))
             if j.isTake {
                 let left = j.until.map { ", ends in \(duration(max(0, Int($0.timeIntervalSinceNow))))" } ?? ""
@@ -242,6 +255,7 @@ public enum Format {
             } else {
                 out.append("      \(command(j.argv))")
             }
+            for n in j.notes { out.append("      \(n.line)") }
             if let u = j.usage, u.samples > 0 {
                 out.append(String(format: "      usage: now %.1f cores, %.1f GB (avg %.1f cores, peak %.1f GB)", u.cores, u.gb, u.avgCores, u.peakGB))
             }
@@ -254,6 +268,7 @@ public enum Format {
             let why = i == 0 ? snap.headBlocker : nil
             if let why { out.append("      why: \(why.text)") }
             if let d = j.decision, why?.kind != "held" { out.append("      \(d.text)") }
+            for n in j.notes { out.append("      \(n.line)") }
         }
         if !snap.foreign.isEmpty {
             out.append("Running outside xq:")

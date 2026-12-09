@@ -21,6 +21,8 @@ public enum Scheduler {
         case resources(String)
         /// The simulator is lent to someone else
         case simLeased(Lease)
+        /// Someone came earlier to borrow the simulator (xq sim take, the MCP tool sim_take)
+        case simWaited(SimWait)
         /// The custom policy decided to wait
         case policy(String)
         /// A hold keeps the job waiting (job id, the hold)
@@ -38,14 +40,15 @@ public enum Scheduler {
             case .solo(let j): "#\(j.id) \(j.label) runs alone"
             case .sameProject(let j): "#\(j.id) \(j.label) for the same project is running"
             case .sameProjectForeign(let p): "\(p.displayName) pid \(p.pid) with the same DerivedData is running outside xq"
-            case .ramp(let s): "watching the job that just started ramp up (\(s)s left)"
+            case .ramp(let s): "watching the job that just started ramp up (\(Format.duration(s)) left)"
             case .resources(let why): why
-            case .simLeased(let l): "simulator \(l.name) is lent to \(l.label)"
+            case .simLeased(let l): "simulator \(l.name) is lent to \(l.holder)"
+            case .simWaited(let w): "#\(w.id) \(w.label) waits for simulator \(w.name) first"
             case .policy(let why): why
             case .held(let id, let d): "\(d.text) (until xq admit \(id) or xq release \(id))"
             case .awaitingAgent(let id, let left):
                 "waiting for an agent to admit it (xq admit \(id), or the MCP tool admit)"
-                    + (left.map { ", or the built-in rule decides in \($0)s" } ?? "")
+                    + (left.map { ", or the built-in rule decides in \(Format.duration($0))" } ?? "")
             }
         }
 
@@ -60,6 +63,7 @@ public enum Scheduler {
             case .ramp: "ramp"
             case .resources: "resources"
             case .simLeased: "simLeased"
+            case .simWaited: "simWaited"
             case .policy: "policy"
             case .held: "held"
             case .awaitingAgent: "awaitingAgent"
@@ -82,7 +86,9 @@ public enum Scheduler {
 
     /// The processes that wait in xq or run inside it: a script above one of them is respecting the queue
     /// (ProcTable.foreign)
-    public static func waiters(_ s: State) -> [Int32] { s.jobs.flatMap { [$0.wrapperPid] + $0.inside } }
+    public static func waiters(_ s: State) -> [Int32] {
+        s.jobs.flatMap { [$0.wrapperPid] + $0.inside } + s.simWaits.map(\.waiter)
+    }
 
     /// Cleanup: removes jobs whose xq run (or, for a take, owner) has died, takes that ran out of time, and leases that
     /// have expired or whose job is gone. Returns the removed jobs.
@@ -117,6 +123,12 @@ public enum Scheduler {
             let id = s.jobs[i].id
             Log.tidy.notice("#\(id, privacy: .public): xq run pids \(gone.map(String.init).joined(separator: " "), privacy: .public) inside it are gone")
         }
+        // A wait to borrow a simulator whose waiter (xq sim take, or the MCP server) has exited
+        let deadWaits = s.simWaits.filter { gone($0.waiter, $0.since) }
+        for w in deadWaits {
+            Log.tidy.notice("dropped #\(w.id, privacy: .public) \(w.label, privacy: .public), waiting for \(w.name, privacy: .public): waiter pid \(w.waiter, privacy: .public) is gone")
+        }
+        s.simWaits.removeAll { w in deadWaits.contains { $0.id == w.id } }
         let ids = Set(s.jobs.map(\.id))
         var stale: [(Lease, String)] = []
         s.leases.removeAll { l in
@@ -128,7 +140,7 @@ public enum Scheduler {
             return why != nil
         }
         for (l, why) in stale {
-            let what = "\(l.name) (\(l.udid)) lent to \(l.label)"
+            let what = "\(l.name) (\(l.udid)) lent to \(l.holder)"
             Log.tidy.notice("removed the lease of \(what, privacy: .public): \(why, privacy: .public)")
         }
         return dead + expired
@@ -143,8 +155,17 @@ public enum Scheduler {
                                resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
                                now: Date = Date()) -> Blocker? {
         guard let job = s.jobs.first(where: { $0.id == id }) else { return nil }
-        // First come, first served (nobody overtakes a job waiting for a simulator either)
-        if let first = s.waiting.first, first.id != id { return .ahead(first) }
+        // First come, first served (nobody overtakes a job waiting for a simulator either), except a job that waits
+        // for a simulator lent to this job's own script or shell: that loan ends only after this job, so waiting
+        // behind it would never end. This job does not use that simulator, so nobody shares it
+        let mine = Set(procs.ancestors(of: job.wrapperPid))
+        func waitsForMyLoan(_ w: Job) -> Bool {
+            s.leases.contains { l in
+                l.jobId == nil && w.sims.contains(l.udid) && !job.sims.contains(l.udid)
+                    && [l.ownerPid, l.taker].contains { $0.map(mine.contains) == true }
+            }
+        }
+        if let first = s.waiting.first(where: { $0.id == id || !waitsForMyLoan($0) }), first.id != id { return .ahead(first) }
         // A hold keeps the job (and those behind it) waiting until it is admitted or released
         if let d = job.decision, d.kind == .hold { return .held(id, d) }
         let running = s.running
@@ -170,6 +191,7 @@ public enum Scheduler {
         }
         for u in job.sims {
             if let l = s.leases.first(where: { $0.udid == u && $0.jobId != id }) { return .simLeased(l) }
+            if let w = s.simWaits.first(where: { $0.udid == u && $0.id < job.id }) { return .simWaited(w) }
         }
         return nil
     }
@@ -318,12 +340,64 @@ public enum Scheduler {
 
     /// Why a simulator cannot be lent (nil means it can)
     public static func simBlocker(_ udid: String, state s: State, procs: ProcTable, config: Config, sims: [Sim]) -> String? {
-        if config.neverUse.contains(where: { $0.caseInsensitiveCompare(udid) == .orderedSame }) {
-            return "this simulator is never used (neverUse in config.json)"
+        if config.neverLends(udid) {
+            return "this simulator is never lent (neverUse in the config)"
         }
-        if let l = s.leases.first(where: { $0.udid == udid }) { return "lent to \(l.label)" }
+        if let l = s.leases.first(where: { $0.udid == udid }) { return "lent to \(l.holder)" }
         let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
         if let p = Sims.usedBy(foreign, sims: sims)[udid] { return "in use by \(p.displayName) pid \(p.pid) outside xq" }
         return nil
+    }
+
+    /// Why the wait w cannot borrow its simulator now (nil means it can): the simulator is not free, someone waits
+    /// for it first, or a job that needs it came earlier (jobs and waits share one counter: lower numbers came first)
+    public static func simWaitBlocker(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
+                                      resources: () -> Resources = { Resources.current() }) -> String? {
+        if let why = simBlocker(w.udid, state: s, procs: procs, config: config, sims: sims) { return why }
+        if let first = s.simWaits.filter({ $0.udid == w.udid && $0.id < w.id }).min(by: { $0.id < $1.id }) {
+            return "#\(first.id) \(first.label) waits for it first"
+        }
+        // A job that came earlier and needs it goes first, but only when the simulator is all it waits for: the head
+        // of the queue that would start if it had it. Borrowing a free simulator never waits for a job that waits
+        // for a slot, an admit or a hold
+        if let head = s.waiting.first, head.sims.contains(w.udid), head.id < w.id {
+            var free = s
+            free.leases.removeAll { $0.udid == w.udid && $0.jobId != head.id }
+            free.simWaits.removeAll { $0.udid == w.udid }
+            if blocker(for: head.id, state: free, procs: procs, config: config, resources: resources) == nil {
+                return "#\(head.id) \(head.label) (\(head.project)) needs it and is about to start"
+            }
+        }
+        return nil
+    }
+}
+
+extension Scheduler {
+    /// Whether job id waits, itself or through the jobs it waits behind, for own (the job or turn the caller runs
+    /// inside) or for one of loans (the caller's own): then waiting for it would never end while the caller runs
+    public static func waitsOn(_ id: Int, own: Job?, loans: [Lease], state s: State, procs: ProcTable, config: Config,
+                               resources: () -> Resources = { Resources.current() }) -> Bool {
+        var seen: Set<Int> = []
+        var current = id
+        while seen.insert(current).inserted {
+            guard s.waiting.contains(where: { $0.id == current }),
+                  let b = blocker(for: current, state: s, procs: procs, config: config, resources: resources) else { return false }
+            switch b {
+            case .ahead(let j):
+                if j.id == own?.id { return true }
+                current = j.id
+            case .sameProject(let j), .solo(let j):
+                return j.id == own?.id
+            case .full(let running, let foreign, _):
+                // Only when nothing but own holds the slots
+                guard let own else { return false }
+                return foreign.isEmpty && !running.isEmpty && running.allSatisfy { $0.id == own.id }
+            case .simLeased(let l):
+                return (own.map { l.jobId == $0.id } ?? false) || loans.contains(l)
+            default:
+                return false
+            }
+        }
+        return false
     }
 }
