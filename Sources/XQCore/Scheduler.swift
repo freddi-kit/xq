@@ -311,7 +311,9 @@ public enum Scheduler {
     }
 
     /// Simulators that may be shut down: booted, not leased, not planned for any job (waiting ones included),
-    /// not used by any process (ProcTable.simUsers), and with no installed app running inside (ProcTable.simApps). Those in keepBooted are excluded.
+    /// not used by any process (ProcTable.simUsers), and with no installed app running inside that started after it was last
+    /// given back (ProcTable.simAppStarts, State.simReturned): apps left running by the job that held it do not count, apps
+    /// started later (or in a simulator xq never lent) do. Those in keepBooted are excluded.
     /// Returns those that have stayed this way for config.idleShutdownMinutes (the caller shuts them down). Advances s.simIdleSince
     public static func idleSims(_ s: inout State, sims: [Sim], procs: ProcTable, config: Config, now: Date = Date()) -> [Sim] {
         guard config.idleShutdownMinutes > 0 else {
@@ -320,12 +322,15 @@ public enum Scheduler {
         }
         let booted = sims.filter(\.booted).map(\.udid)
         let users = procs.simUsers(booted)
-        let apps = procs.simApps(booted)
+        let apps = procs.simAppStarts(booted)
+        let held = s.heldSims
         var out: [Sim] = []
         var next: [String: Date] = [:]
         for sim in sims where sim.booted {
-            let busy = s.leases.contains { $0.udid == sim.udid } || s.jobs.contains { $0.sims.contains(sim.udid) }
-                || users[sim.udid] != nil || apps[sim.udid] != nil || config.keepBooted.contains { $0.caseInsensitiveCompare(sim.udid) == .orderedSame }
+            // A few seconds of slack: ps gives whole seconds, and the job may launch the app just before it gives the simulator back
+            let app = apps[sim.udid].map { started in s.simReturned[sim.udid].map { started > $0.addingTimeInterval(5) } ?? true } ?? false
+            let busy = held.contains(sim.udid) || users[sim.udid] != nil || app
+                || config.keepBooted.contains { $0.caseInsensitiveCompare(sim.udid) == .orderedSame }
             if busy { continue }
             let since = s.simIdleSince[sim.udid] ?? now
             if now.timeIntervalSince(since) >= Double(config.idleShutdownMinutes) * 60 {

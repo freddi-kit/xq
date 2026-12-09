@@ -20,6 +20,8 @@ public enum Store {
     static var lockURL: URL { directory.appendingPathComponent("state.lock") }
     /// When simulators became unused (State.simIdleSince)
     static var idleURL: URL { directory.appendingPathComponent("idle.json") }
+    /// When simulators were last given back (State.simReturned)
+    static var returnedURL: URL { directory.appendingPathComponent("returned.json") }
     /// The config file in use (see activeConfig)
     public static var configURL: URL { configURL(named: activeConfig.name) }
     /// More config files: configs/<name>.json in the user folder
@@ -118,12 +120,19 @@ public enum Store {
         var state = readState()
         let before = state
         let result = try body(&state)
+        // Whatever path gave a simulator back (give, a lease running out, a running job ending, tidy), note when.
+        // A waiting job that leaves the queue was never lent its simulators, so it gives nothing back
+        let now = Date()
+        for udid in before.lentSims.subtracting(state.lentSims) { state.simReturned[udid] = now }
         if state != before {
             let data = try encoder.encode(state)
             try data.write(to: stateURL, options: .atomic)
         }
         if state.simIdleSince != before.simIdleSince {
             try encoder.encode(state.simIdleSince).write(to: idleURL, options: .atomic)
+        }
+        if state.simReturned != before.simReturned {
+            try encoder.encode(state.simReturned).write(to: returnedURL, options: .atomic)
         }
         return result
     }
@@ -134,6 +143,9 @@ public enum Store {
         if let data = try? Data(contentsOf: stateURL), let d = try? decoder.decode(State.self, from: data) { s = d }
         if let data = try? Data(contentsOf: idleURL), let idle = try? decoder.decode([String: Date].self, from: data) {
             s.simIdleSince = idle
+        }
+        if let data = try? Data(contentsOf: returnedURL), let returned = try? decoder.decode([String: Date].self, from: data) {
+            s.simReturned = returned
         }
         return s
     }

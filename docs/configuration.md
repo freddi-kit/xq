@@ -83,6 +83,7 @@ Unknown keys are kept. Put your own keys under `"policyOptions"` for policy scri
 |---|---|
 | `state.json`, `state.lock` | The queue, leases, waits for simulators and history. Edited only under the lock. Don't edit it by hand while xq runs |
 | `idle.json` | When each simulator became unused (for idle shutdown) |
+| `returned.json` | When each simulator was last given back (for idle shutdown: apps already running then do not keep it booted) |
 
 xq writes its log to Apple's unified logging, not to a file. See [Debugging](how-it-works.md#debugging).
 

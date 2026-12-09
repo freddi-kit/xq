@@ -322,6 +322,62 @@ import Testing
         c.idleShutdownMinutes = 0
         #expect(Scheduler.idleSims(&s, sims: sims, procs: procs, config: c, now: t0.addingTimeInterval(9999)).isEmpty)
     }
+
+    /// An app left running by the job that held the simulator does not keep it booted; one started after it was given
+    /// back does, and so does one in a simulator xq never lent
+    @Test func appsLeftByTheHolderDoNotKeepItBooted() {
+        var c = Config()
+        c.idleShutdownMinutes = 3
+        let t0 = Date()
+        // Each simulator's launchd_sim (pid 2x) and the apps under it
+        func launchd(_ pid: Int32, of udid: String) -> Proc {
+            Proc(pid: pid, ppid: 1, args: "launchd_sim /Devices/\(udid)/data/var/run/launchd_bootstrap.plist")
+        }
+        func app(_ pid: Int32, under parent: Int32, in udid: String, startedAgo: Int) -> Proc {
+            Proc(pid: pid, ppid: parent, args: "/u/Library/Developer/CoreSimulator/Devices/\(udid)/data/Containers/Bundle/Application/X/App.app/App",
+                 elapsed: startedAgo)
+        }
+        // AAA and BBB were given back a minute ago; CCC was never lent
+        let procs = ProcTable([launchd(20, of: "AAA"), launchd(21, of: "BBB"), launchd(22, of: "CCC"),
+                               app(10, under: 20, in: "AAA", startedAgo: 600), app(11, under: 21, in: "BBB", startedAgo: 600),
+                               app(12, under: 21, in: "BBB", startedAgo: 30), app(13, under: 22, in: "CCC", startedAgo: 600)], taken: t0)
+        let three = [sims[0], sims[1], Sim(udid: "CCC", name: "Duo", runtime: "iOS-27-0", booted: true)]
+        var s = State()
+        s.simReturned = ["AAA": t0.addingTimeInterval(-60), "BBB": t0.addingTimeInterval(-60)]
+        _ = Scheduler.idleSims(&s, sims: three, procs: procs, config: c, now: t0)
+        #expect(Set(s.simIdleSince.keys) == ["AAA"], "only AAA has nothing but leftovers running")
+        #expect(Scheduler.idleSims(&s, sims: three, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA"])
+    }
+
+    /// Store.update notes when a simulator is given back, whatever gave it back: a lease removed, or a job that named it ending
+    @Test func storeNotesWhenASimulatorIsGivenBack() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("xq-returned-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Store.$home.withValue(home) {
+            try Store.update { s in
+                s.leases = [Lease(udid: "AAA", name: "17e", label: "manual")]
+                s.jobs = [Job(id: 1, label: "ui", cwd: "/w", argv: ["x"], wrapperPid: 100, sims: ["BBB"])]
+                s.nextId = 2
+                Scheduler.start(1, in: &s, sims: [])
+            }
+            #expect(Store.readState().simReturned.isEmpty, "nothing was given back yet")
+            let before = Date()
+            try Store.update { s in s.leases.removeAll() }
+            #expect(Set(Store.readState().simReturned.keys) == ["AAA"])
+            try Store.update { s in Scheduler.finish(1, status: 0, in: &s) }
+            let returned = Store.readState().simReturned
+            #expect(Set(returned.keys) == ["AAA", "BBB"])
+            #expect(returned.values.allSatisfy { $0 >= before.addingTimeInterval(-1) })
+            // A waiting job that leaves the queue was never lent its simulator: nothing is given back
+            try Store.update { s in
+                s.jobs = [Job(id: 2, label: "waits", cwd: "/w", argv: ["x"], wrapperPid: 101, sims: ["CCC"])]
+                s.nextId = 3
+            }
+            try Store.update { s in s.jobs.removeAll() }
+            #expect(Store.readState().simReturned["CCC"] == nil, "CCC was asked for but never lent")
+        }
+    }
 }
 
 /// Free-CPU rules: squeeze, allowed cores, subtracting jobs inside xq
