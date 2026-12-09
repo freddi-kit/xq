@@ -369,6 +369,13 @@ import Testing
             let returned = Store.readState().simReturned
             #expect(Set(returned.keys) == ["AAA", "BBB"])
             #expect(returned.values.allSatisfy { $0 >= before.addingTimeInterval(-1) })
+            // A waiting job that leaves the queue was never lent its simulator: nothing is given back
+            try Store.update { s in
+                s.jobs = [Job(id: 2, label: "waits", cwd: "/w", argv: ["x"], wrapperPid: 101, sims: ["CCC"])]
+                s.nextId = 3
+            }
+            try Store.update { s in s.jobs.removeAll() }
+            #expect(Store.readState().simReturned["CCC"] == nil, "CCC was asked for but never lent")
         }
     }
 }

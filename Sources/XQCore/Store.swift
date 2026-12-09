@@ -120,9 +120,10 @@ public enum Store {
         var state = readState()
         let before = state
         let result = try body(&state)
-        // Whatever path gave a simulator back (give, a lease running out, a job ending, tidy), note when
+        // Whatever path gave a simulator back (give, a lease running out, a running job ending, tidy), note when.
+        // A waiting job that leaves the queue was never lent its simulators, so it gives nothing back
         let now = Date()
-        for udid in before.heldSims.subtracting(state.heldSims) { state.simReturned[udid] = now }
+        for udid in before.lentSims.subtracting(state.lentSims) { state.simReturned[udid] = now }
         if state != before {
             let data = try encoder.encode(state)
             try data.write(to: stateURL, options: .atomic)

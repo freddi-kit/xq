@@ -336,6 +336,9 @@ public struct State: Codable, Equatable, Sendable {
     public var running: [Job] { jobs.filter { $0.phase == .running } }
     /// Simulators xq holds for someone: lent, or named by a job (waiting ones included)
     public var heldSims: Set<String> { Set(leases.map(\.udid)).union(jobs.flatMap(\.sims)) }
+    /// Simulators lent right now: leased, or named by a running job or turn. A waiting job has not been lent its
+    /// simulators, so leaving the queue gives nothing back (Store.update notes returns from this)
+    public var lentSims: Set<String> { Set(leases.map(\.udid)).union(running.flatMap(\.sims)) }
     /// Waiting jobs (in queue order)
     public var waiting: [Job] { jobs.filter { $0.phase == .waiting }.sorted { ($0.order, $0.id) < ($1.order, $1.id) } }
 
