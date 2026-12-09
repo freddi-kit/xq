@@ -3,8 +3,9 @@ import MCP
 import Testing
 @testable import XQCore
 
-/// Turns taken without a command (xq take, the MCP tools take and give)
-@Suite struct TakeTests {
+/// Turns taken without a command (xq take, the MCP tools take and give). Serialized: the MCP tests share the
+/// server's list of waiting takes
+@Suite(.serialized) struct TakeTests {
     static let roomy = Resources(cores: 10, load1: 2, availableGB: 30, totalGB: 64, thermal: 0)
 
     var config: Config {
@@ -155,16 +156,17 @@ import Testing
             try Store.setConfigValue("maxSlots", 1)
             let waiting = await XQMCP.call("take", ["label": "MyApp in Xcode", "wait": 0])
             #expect(waiting.isError != true, "\(text(waiting))")
-            #expect(text(waiting).contains("#2 MyApp in Xcode waits") && text(waiting).contains("call take again"), "\(text(waiting))")
+            #expect(text(waiting).contains("#2 MyApp in Xcode waits") && text(waiting).contains("call take with job: 2"), "\(text(waiting))")
             #expect(Store.readState().waiting.map(\.id) == [2])
 
             try Store.update { s in Scheduler.finish(1, status: 0, in: &s) }
-            let taken = await XQMCP.call("take", ["wait": 10])
+            let taken = await XQMCP.call("take", ["job": 2, "wait": 10])
             #expect(text(taken).hasPrefix("You hold the turn: #2 MyApp in Xcode"), "\(text(taken))")
+            #expect(text(taken).contains("XQ_JOB_ID=2 xq run") && text(taken).contains("give with job: 2"), "\(text(taken))")
             let job = Store.readState().jobs.first
-            #expect(job?.phase == .running && job?.wrapperPid == Turn.agentOwner && job?.until != nil)
+            #expect(job?.phase == .running && job?.wrapperPid == Turn.agentOwner && job?.until != nil && job?.agentTake == true)
 
-            let again = await XQMCP.call("take", [:])
+            let again = await XQMCP.call("take", ["label": "MyApp in Xcode"])
             #expect(text(again).hasPrefix("You already hold the turn: #2"), "\(text(again))")
             #expect(Store.readState().jobs.count == 1)
 
@@ -176,12 +178,158 @@ import Testing
             #expect(await XQMCP.call("give", ["job": 9]).isError == true)
             try Store.update { s in s.jobs.removeAll { $0.id == 9 } }
 
-            let given = await XQMCP.call("give", [:])
+            let given = await XQMCP.call("give", ["job": 2])
             #expect(text(given) == "gave back #2 MyApp in Xcode", "\(text(given))")
             #expect(Store.readState().jobs.isEmpty)
-            let none = await XQMCP.call("give", [:])
-            #expect(none.isError == true)
+            #expect(await XQMCP.call("give", ["job": 2]).isError == true)
         }
+    }
+
+    // MARK: Several agents in one process
+
+    /// An agent's process with two agents in it (subagents): the shell of each runs under the process (200) that
+    /// holds the MCP take #1, which agent A took
+    func agentState() -> (State, ProcTable) {
+        var s = State()
+        var take = Job(id: 1, label: "A in Xcode", cwd: "/w/MyApp", argv: [], wrapperPid: 300, sims: [])
+        take.agentTake = true
+        s.jobs = [take]
+        s.nextId = 2
+        Scheduler.start(1, in: &s, sims: [])
+        s.jobs[0].wrapperPid = 200
+        let procs = ProcTable([
+            Proc(pid: 200, ppid: 1, args: "claude", cpu: 300),
+            Proc(pid: 300, ppid: 200, args: "xq mcp"),
+            // A's shell: XQ_JOB_ID=1 xq run -- xcodebuild
+            Proc(pid: 205, ppid: 200, args: "zsh"),
+            Proc(pid: 210, ppid: 205, args: "xq run -- xcodebuild", cpu: 10),
+            Proc(pid: 220, ppid: 210, args: "/usr/bin/xcodebuild -scheme MyApp build", cpu: 200),
+            // B's shell: xcodebuild straight away, outside xq
+            Proc(pid: 305, ppid: 200, args: "zsh"),
+            Proc(pid: 320, ppid: 305, args: "/usr/bin/xcodebuild -scheme Widgets build", cpu: 400),
+        ])
+        return (s, procs)
+    }
+
+    /// The agent's process above a shell does not put the shell inside an MCP take: only the xq runs started with
+    /// XQ_JOB_ID (inside) are. Another agent's xcodebuild under the same process counts as outside xq
+    @Test func anAgentTakeHoldsOnlyWhatRunsInsideIt() {
+        var (s, procs) = agentState()
+        #expect(Turn.enclosing(210, state: s, procs: procs) == nil, "an MCP take is never found through the process tree")
+        #expect(Turn.enclosing(320, state: s, procs: procs) == nil)
+        #expect(Turn.agentTakes(above: 320, state: s, procs: procs).map(\.id) == [1])
+        #expect(Scheduler.managedRoots(s).isEmpty, "the shared agent process is not a root")
+        #expect(procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(s), waiters: Scheduler.waiters(s))
+            .map(\.pid) == [220, 320])
+        #expect(Scheduler.ownCores(state: s, procs: procs) == 0, "the agent's own CPU is not the turn's")
+
+        s.jobs[0].inside = [210]
+        #expect(Scheduler.managedRoots(s) == [210])
+        #expect(procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(s), waiters: Scheduler.waiters(s))
+            .map(\.pid) == [320], "B's xcodebuild is outside xq, A's is inside the turn")
+        #expect(Scheduler.ownCores(state: s, procs: procs) == 2.1)
+        #expect(Scheduler.buildCores(state: s, procs: procs, foreignRoots: []) == 2.1)
+        // A take made with xq take still holds everything under its owner
+        var cli = s
+        cli.jobs[0].agentTake = false
+        cli.jobs[0].inside = []
+        #expect(Turn.enclosing(210, state: cli, procs: procs)?.id == 1 && Turn.enclosing(320, state: cli, procs: procs)?.id == 1)
+        #expect(Scheduler.managedRoots(cli) == [200])
+    }
+
+    /// What xq status shows inside an MCP take: the xcodebuild of the xq run inside it, not the other agent's
+    @Test func statusShowsWhatRunsInsideAnAgentTake() async {
+        var (s, procs) = agentState()
+        s.jobs[0].inside = [210]
+        let snap = await Snapshot.make(state: s, config: config, procs: procs, sims: [], resources: Self.roomy, evaluatePolicy: false)
+        #expect(snap.inside[1]?.map(\.pid) == [220])
+        #expect(snap.foreign.map(\.pid) == [320])
+    }
+
+    /// An xq run inside a take that died without taking itself out is removed by tidy; the take stays
+    @Test func tidyRemovesDeadXqRunsInsideATake() {
+        var (s, _) = agentState()
+        s.jobs[0].inside = [210, 211]
+        let now = Date()
+        let procs = ProcTable([Proc(pid: 200, ppid: 1, args: "claude"), Proc(pid: 210, ppid: 200, args: "xq run")],
+                              taken: now.addingTimeInterval(1))
+        #expect(Scheduler.tidy(&s, procs: procs, now: now).isEmpty)
+        #expect(s.jobs.map(\.inside) == [[210]])
+        // Nothing is removed when ps failed
+        s.jobs[0].inside = [210, 211]
+        Scheduler.tidy(&s, procs: ProcTable([]), now: now)
+        #expect(s.jobs.map(\.inside) == [[210, 211]])
+    }
+
+    /// Agents sharing one server (subagents): each label is its own turn, the job number finds a turn, another
+    /// process's turn is refused, and give needs the number
+    @Test func mcpTakesOfAgentsSharingAServer() async throws {
+        let home = try scratch()
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Store.$home.withValue(home) {
+            try Store.setConfigValue("maxSlots", 1)
+            let a = await XQMCP.call("take", ["label": "A verify", "wait": 10])
+            #expect(text(a).hasPrefix("You hold the turn: #1 A verify"), "\(text(a))")
+            // B, in the same process, gets a turn of its own, which waits for A's
+            let b = await XQMCP.call("take", ["label": "B build", "wait": 0])
+            #expect(text(b).hasPrefix("#2 B build waits") && text(b).contains("take with job: 2"), "\(text(b))")
+            #expect(Store.readState().jobs.map(\.id) == [1, 2])
+            // Calling again with the same label finds the same turn
+            #expect(text(await XQMCP.call("take", ["label": "A verify"])).hasPrefix("You already hold the turn: #1"))
+            #expect(text(await XQMCP.call("take", ["label": "B build", "wait": 0])).hasPrefix("#2 B build waits"))
+            #expect(Store.readState().jobs.count == 2)
+
+            // Not a turn of this process: refused, and nothing is queued
+            try Store.update { s in
+                var other = Job(id: 9, label: "elsewhere", cwd: "/w/o", argv: [], wrapperPid: 1, sims: [])
+                other.agentTake = true
+                s.jobs.append(other)
+                Scheduler.start(9, in: &s, sims: [])
+                s.jobs.append(Job(id: 10, label: "by hand", cwd: "/w/o", argv: [], wrapperPid: Turn.agentOwner, sims: []))
+                Scheduler.start(10, in: &s, sims: [])
+            }
+            #expect(await XQMCP.call("take", ["job": 9]).isError == true)
+            #expect(await XQMCP.call("take", ["job": 10]).isError == true, "a take made with xq take is not the agent's")
+            #expect(await XQMCP.call("give", ["job": 9]).isError == true)
+            #expect(await XQMCP.call("take", ["job": 42]).isError == true)
+            try Store.update { s in s.jobs.removeAll { $0.id >= 9 } }
+            #expect(Store.readState().jobs.count == 2)
+
+            // The default label tells no agent apart: a second take without job is refused, and nothing more is queued
+            let first = await XQMCP.call("take", ["wait": 0])
+            let id = Store.readState().jobs.last?.id ?? 0
+            #expect(id > 2 && text(first).hasPrefix("#\(id) an agent (MCP) in"), "\(text(first))")
+            let dup = await XQMCP.call("take", ["wait": 0])
+            #expect(dup.isError == true && text(dup).contains("take with job: \(id)"), "\(text(dup))")
+            #expect(Store.readState().jobs.count == 3)
+            #expect(text(await XQMCP.call("give", ["job": .int(id)])).hasPrefix("gave back #\(id)"))
+
+            let none = await XQMCP.call("give", [:])
+            #expect(none.isError == true && text(none).contains("job"), "\(text(none))")
+            #expect(Store.readState().jobs.count == 2, "give without a number gives nothing back")
+
+            #expect(text(await XQMCP.call("give", ["job": 1])) == "gave back #1 A verify")
+            let bTaken = await XQMCP.call("take", ["job": 2, "wait": 10])
+            #expect(text(bTaken).hasPrefix("You hold the turn: #2 B build"), "\(text(bTaken))")
+            #expect(text(await XQMCP.call("give", ["job": 2])) == "gave back #2 B build")
+            #expect(Store.readState().jobs.isEmpty)
+        }
+    }
+
+    /// state.json from before agentTake and inside, and the new fields written and read back
+    @Test func readsTakesWithoutTheNewFields() throws {
+        let old = #"{"nextId":3,"jobs":[{"id":2,"label":"a","cwd":"/w/p","argv":[],"wrapperPid":5,"phase":"running","sims":[],"created":"2026-12-09T00:00:00Z"}],"leases":[],"history":[]}"#
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        let s = try d.decode(State.self, from: Data(old.utf8))
+        #expect(s.jobs.first?.agentTake == false && s.jobs.first?.inside == [] && s.jobs.first?.roots == [5])
+        var t = s
+        t.jobs[0].agentTake = true
+        t.jobs[0].inside = [7, 8]
+        let e = JSONEncoder()
+        e.dateEncodingStrategy = .iso8601
+        let back = try d.decode(State.self, from: try e.encode(t))
+        #expect(back == t && back.jobs[0].roots == [7, 8])
     }
 
     /// The guide every agent gets (xq guide, the MCP tool guide) names the tools it tells them to use

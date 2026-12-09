@@ -28,19 +28,21 @@ public enum AgentGuide {
         Xcode builds, tests and runs apps inside Xcode.app, so xq cannot see that work. Hold a turn around it:
 
         1. status, to see the queue and the simulators.
-        2. take, with a label and the simulators you will use. If the answer says the turn waits, your place is \
-        kept: call take again to keep waiting. Calling take while you hold a turn returns that turn.
+        2. take, with a label of your own and the simulators you will use. Keep the job number it returns: several \
+        agents (subagents, for example) may share one xq MCP server, so your turn is known by its number. If the \
+        answer says the turn waits, your place is kept: call take again with `job: <number>` to keep waiting.
         3. Point Xcode at the simulator you took (its run destination), so it does not use one lent to someone else.
-        4. Build, test, run and interact. While you hold the turn, `xq run` from the same agent or shell starts at \
-        once, so several commands in a row need only one turn.
-        5. give, as soon as the work is done: also when it failed, and when you stop to wait for a person. Take \
-        again later.
+        4. Build, test, run and interact. To run commands from a shell inside the turn, set XQ_JOB_ID to its number: \
+        `XQ_JOB_ID=12 xq run --label "MyApp build" -- xcodebuild ...` starts at once, so several commands in a row \
+        need only one turn. A plain `xq run` waits in the queue like any other job, behind your own turn.
+        5. give with `job: <number>`, as soon as the work is done: also when it failed, and when you stop to wait for \
+        a person. Take again later.
 
         Without the MCP tools, from a shell: `xq take --label "MyApp in Xcode" --sim "iPhone 17e" --owner <pid>`, \
-        then `xq give <number>` when done. The turn lasts while the owner runs, so pass a process that lives as long \
-        as the work: your shell in a terminal (the default), `$$` in a script, or your agent's process if each of \
-        your commands runs in a new shell (there, `$PPID` is usually the agent). With the default owner, a shell \
-        that ends at once gives the turn back at once.
+        then `xq give <number>` when done. The turn lasts while the owner runs, and every `xq run` under the owner \
+        is inside it, so pass a process that lives as long as the work and runs nobody else's: your shell in a \
+        terminal (the default), or `$$` in a script. With the default owner, a shell that ends at once gives the \
+        turn back at once, so an agent whose commands each run in a new shell uses the MCP tools instead.
 
         A turn also ends when its owner exits, or after its minutes (default 60), so a forgotten turn does not hold \
         the queue forever. Do not rely on that.

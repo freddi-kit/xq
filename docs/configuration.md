@@ -152,7 +152,7 @@ Given to the command that `xq run` runs:
 | Variable | Value |
 |---|---|
 | `DEVELOPER_DIR` | The chosen Xcode |
-| `XQ_JOB_ID` | The job number. A nested `xq run` sees it and starts at once |
+| `XQ_JOB_ID` | The job number. A nested `xq run` sees it and starts at once. Set it yourself to run inside a turn taken with the MCP tool `take` |
 | `XQ_SIM_UDID` | The first borrowed simulator |
 | `XQ_SIM_UDIDS` | All borrowed simulators, comma-separated |
 

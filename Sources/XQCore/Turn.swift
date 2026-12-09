@@ -6,8 +6,11 @@ import os
 /// A take is a job with no command. While it waits, its wrapperPid is the process that waits for it (xq take, or the
 /// MCP server, which keeps it moving between tool calls too), so a waiter that dies leaves nothing behind. When it
 /// starts, wrapperPid becomes its owner (the shell or the agent that took it): the slot and the simulators stay taken
-/// until the take is given back, the owner exits, or `until` passes. Commands run under the owner are inside the turn:
-/// an `xq run` there starts at once, and an xcodebuild there is not counted again as running outside xq
+/// until the take is given back, the owner exits, or `until` passes. Commands run under the owner of a take made with
+/// xq take are inside the turn: an `xq run` there starts at once, and an xcodebuild there is not counted again as
+/// running outside xq. A take made through the MCP server (agentTake) is different: its owner is the agent's process,
+/// which may run several agents at once (subagents), so only an `xq run` started with XQ_JOB_ID set to the take's
+/// number is inside it (Job.inside)
 public enum Turn {
     public enum Result: Equatable, Sendable {
         /// The job runs (it started now, or it already ran)
@@ -96,12 +99,13 @@ public enum Turn {
 
     // MARK: Takes
 
-    /// Queue a take. waiter: the process that waits for it and moves it along with step
-    public static func enqueue(label: String, cwd: String, sims: [String], waiter: Int32) throws -> Job {
+    /// Queue a take. waiter: the process that waits for it and moves it along with step. agent: made by the MCP tool take
+    public static func enqueue(label: String, cwd: String, sims: [String], waiter: Int32, agent: Bool = false) throws -> Job {
         let job = try Store.update { s -> Job in
             let id = s.nextId
             s.nextId += 1
-            let job = Job(id: id, label: label, cwd: cwd, argv: [], wrapperPid: waiter, sims: sims)
+            var job = Job(id: id, label: label, cwd: cwd, argv: [], wrapperPid: waiter, sims: sims)
+            job.agentTake = agent
             s.jobs.append(job)
             return job
         }
@@ -117,10 +121,17 @@ public enum Turn {
         s.jobs.filter { $0.isTake && ($0.phase == .running ? $0.wrapperPid == owner : $0.wrapperPid == waiter) }
     }
 
-    /// The running take that pid is inside: its owner is pid or one of pid's ancestors
+    /// The running take that pid is inside: one made with xq take whose owner is pid or one of pid's ancestors.
+    /// Never an MCP take: the agent's process above pid may be running other agents too
     public static func enclosing(_ pid: Int32, state s: State, procs: ProcTable) -> Job? {
         let up = Set(procs.ancestors(of: pid))
-        return s.running.first { $0.isTake && up.contains($0.wrapperPid) }
+        return s.running.first { $0.isTake && !$0.agentTake && up.contains($0.wrapperPid) }
+    }
+
+    /// Running MCP takes whose owner (an agent's process) is above pid: pid may belong to one of their agents
+    public static func agentTakes(above pid: Int32, state s: State, procs: ProcTable) -> [Job] {
+        let up = Set(procs.ancestors(of: pid))
+        return s.running.filter { $0.isTake && $0.agentTake && up.contains($0.wrapperPid) }
     }
 
     /// Give a take back, running or waiting: it leaves the queue and its simulators are returned
@@ -151,8 +162,9 @@ public enum Turn {
         return job.sims.compactMap { u in all.first { $0.udid == u } }
     }
 
-    /// The owner of a take made through the MCP server: the agent that started the server (its parent process), so
-    /// that commands the agent runs are inside the turn. The server itself if it has no parent left
+    /// The owner of a take made through the MCP server: the agent's process that started the server (its parent), so
+    /// that the turn ends when it exits. The server itself if it has no parent left. Several agents may share that
+    /// process, so it does not tell which of them holds a turn (see Job.agentTake)
     public static var agentOwner: Int32 {
         let p = getppid()
         return p > 1 ? p : getpid()
