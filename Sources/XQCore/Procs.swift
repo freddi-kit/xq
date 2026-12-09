@@ -205,6 +205,30 @@ public struct ProcTable: Sendable {
         return out
     }
 
+    /// The exact arguments of a running process of this user (argv, with spaces and quotes kept), from the kernel.
+    /// ps joins them with spaces, which loses "platform=iOS Simulator,name=iPhone 17e"
+    public static func arguments(of pid: Int32) -> [String]? {
+        guard pid > 1 else { return nil }
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return nil }
+        let argc = Int(buf.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+        var i = MemoryLayout<Int32>.size
+        // The executable's path, then padding, then argv
+        while i < size, buf[i] != 0 { i += 1 }
+        while i < size, buf[i] == 0 { i += 1 }
+        var out: [String] = []
+        while out.count < argc, i < size {
+            let start = i
+            while i < size, buf[i] != 0 { i += 1 }
+            out.append(String(decoding: buf[start..<i], as: UTF8.self))
+            i += 1
+        }
+        return out.count == argc ? out : nil
+    }
+
     /// The parent of a running process, from the kernel
     public static func parentPid(of pid: Int32) -> Int32? {
         guard pid > 1 else { return nil }
