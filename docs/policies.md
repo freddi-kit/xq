@@ -46,11 +46,13 @@ compare policies on real work.
 | `sims-and-cpu` | script | Job count from memory plus a light CPU check. An example of `policyOptions`. |
 | `daytime` | script | Holds back during working hours. At night the built-in rule decides. An example of returning `undefined`. |
 
-The scripts live in [`policies/`](../policies). `./install.sh` installs them to `$PREFIX/share/xq/policies`
-(`~/.local/share/xq/policies` by default) and replaces that folder as a whole on every install, so don't edit them
-there. To change one, copy it into a project's `.xq/policies/` or your `~/.xq/policies/` and edit the copy. A
-script with the same name there hides the bundled one. When you run xq from a checkout, the package's `policies/`
-folder is used directly.
+The scripts live in [`policies/`](../policies). They are installed next to xq's `bin` folder, in
+`share/xq/policies`: Homebrew puts them in its `share/xq/policies` (`/opt/homebrew/share/xq/policies` with the
+default prefix), and `./install.sh` in `$PREFIX/share/xq/policies` (`~/.local/share/xq/policies` by default). Every
+update (`brew upgrade xq`, or `./install.sh` again) replaces that folder as a whole, so don't edit them there. To
+change one, copy it into a project's `.xq/policies/` or your `~/.xq/policies/` and edit the copy. A script with the
+same name there hides the bundled one. When you run xq from a checkout, the package's `policies/` folder is used
+directly.
 
 ## Finding a policy
 

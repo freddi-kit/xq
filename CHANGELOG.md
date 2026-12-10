@@ -6,6 +6,15 @@ All notable changes to this project are listed here. The format follows
 ## [Unreleased]
 
 ### Changed
+- `./install.sh` refuses to run while xq is installed with Homebrew, since two copies would fight over the menu bar
+  and the `PATH`. It says `xq is installed with Homebrew. Update it with: brew upgrade xq` and
+  `To build from source instead, remove it first: brew services stop xq; brew uninstall xq`. `./uninstall.sh` still
+  removes only what `./install.sh` installed, and says when a Homebrew xq is still there. The README no longer
+  suggests `PREFIX=/opt/homebrew ./install.sh`: to switch to Homebrew, run `./uninstall.sh`, then `brew install`.
+- A running `xq mcp` also notices a Homebrew upgrade, which installs into a new keg: it follows
+  `<prefix>/opt/xq/bin/xq`, and asks to be restarted, as it already did after `./install.sh`.
+- The README's screenshots of the menu were retaken: two running jobs, one waiting job, a wait for a simulator, a
+  free simulator with **Shut down**, machine load and recent history.
 - **Idle shutdown also ignores processes outside the simulator left by whoever held it.** A process with the
   simulator's UDID in its arguments kept it booted whenever it started, so a helper that stays for each simulator,
   such as `idb_companion --udid <UDID>` (left by idb and tools built on it), kept every simulator it had touched
@@ -21,6 +30,16 @@ All notable changes to this project are listed here. The format follows
   waits for, and that is not in `keepBooted`. It asks first (**Keep** or **Shut down now**) and shuts the simulator
   down at once, even with apps running inside. A lent simulator has no such button, and one borrowed in the meantime
   is not shut down.
+- **Prebuilt binaries.** From 0.5.0, each GitHub release carries `xq-<version>-macos-arm64.tar.gz` (and its
+  `.sha256`), built for Apple silicon by GitHub Actions (`.github/workflows/release.yml`, on the standard `macos-26`
+  runner) when the release is published. It holds `bin/xq`, `bin/xq-menu`, `share/xq/policies/`, `LICENSE`,
+  `README.md` and `CHANGELOG.md`. The binaries need macOS 14 or later.
+- **Homebrew.** Install with `brew install freddi-kit/xq/xq` (the tap `freddi-kit/homebrew-xq`), and start the menu
+  bar app now and at login with `brew services start xq` (it runs `xq-menu` from Homebrew's `opt/xq`). Update with
+  `brew upgrade xq` and `brew services restart xq`, then restart the `xq mcp` server in your agent. Remove with
+  `brew services stop xq` and `brew uninstall xq`; `~/.xq/` and `~/Library/Application Support/xq/` are kept. The
+  bundled policies go to Homebrew's `share/xq/policies`, which xq finds next to its `bin` folder, as before. On an
+  Intel Mac, build from source with `./install.sh`.
 
 ## [0.4.1] - 2026-12-09
 

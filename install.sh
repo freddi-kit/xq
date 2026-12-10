@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Builds xq and xq-menu in release mode and installs them.
+# Builds xq and xq-menu from this checkout in release mode and installs them. Most people install with Homebrew
+# instead (brew install freddi-kit/xq/xq); this is for building from source.
 #
 #   ./install.sh            install into ~/.local/bin (or $PREFIX/bin)
 #   ./install.sh --login    also start the menu bar app at login (a LaunchAgent)
@@ -14,7 +15,7 @@ LOGIN=0
 for a in "$@"; do
   case "$a" in
     --login) LOGIN=1 ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $a" >&2; exit 2 ;;
   esac
 done
@@ -24,6 +25,22 @@ LABEL="io.github.freddi-kit.xq-menu"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 SHARE_DIR="${PREFIX:-$HOME/.local}/share/xq"
+
+# Two copies would fight over the menu bar and the PATH: use one or the other
+# (homebrew-core has an unrelated formula named xq, so look for this xq's xq-menu, not the formula name)
+if command -v brew > /dev/null 2>&1 && [[ -e "$(brew --prefix)/opt/xq/bin/xq-menu" ]]; then
+  echo "xq is installed with Homebrew. Update it with: brew upgrade freddi-kit/xq/xq" >&2
+  echo "To build from source instead, remove it first: brew services stop freddi-kit/xq/xq; brew uninstall freddi-kit/xq/xq" >&2
+  exit 1
+fi
+
+# Never write over a link that Homebrew made (PREFIX=/opt/homebrew with another formula's xq, for example)
+for b in xq xq-menu; do
+  if [[ -L "$BIN_DIR/$b" && "$(readlink "$BIN_DIR/$b")" == *"/Cellar/"* ]]; then
+    echo "$BIN_DIR/$b belongs to a Homebrew formula ($(readlink "$BIN_DIR/$b")). Use another PREFIX." >&2
+    exit 1
+  fi
+done
 
 nice swift build -c release --product xq
 nice swift build -c release --product xq-menu
