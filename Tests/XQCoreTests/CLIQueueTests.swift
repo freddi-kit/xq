@@ -37,17 +37,19 @@ enum QueueFixture {
         func stop() { kill(pid, SIGTERM) }
     }
 
-    /// An xq that runs in the background, so that the test can change the queue while it waits
+    /// An xq that runs in the background, so that the test can change the queue while it waits. It gets a thread of
+    /// its own: on a global queue it could wait for a free thread for many seconds while other tests block theirs
+    /// (seen on CI, with 3 cores), and the test would look at the queue before the xq is in it
     final class Pending: @unchecked Sendable {
         private let group = DispatchGroup()
         private var result: CLI.Result?
 
         init(_ cli: CLI, _ args: [String], env: [String: String] = [:], cwd: URL? = nil) {
             group.enter()
-            DispatchQueue.global().async {
+            Thread {
                 self.result = try? cli.run(args, env: env, cwd: cwd)
                 self.group.leave()
-            }
+            }.start()
         }
 
         /// Its result once it has finished
