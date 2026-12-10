@@ -5,6 +5,24 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Idle shutdown counts down for simulators that only waiting jobs hold.** A simulator that a waiting job named
+  (`xq run --sim`, `-destination`, `xq take --sim`) and nobody has been lent yet, or a loan without a job
+  (`xq sim take`, `sim_take`) whose holder's waiting job uses it as it is (note `simHeld`), stayed booted for as long
+  as the job waited. It is now shut down after `idleShutdownMinutes` like an unused one, unless a running job names
+  it or uses it. The waiting `xq run` and the shell or script above it, which name the UDID in their arguments, do
+  not keep it booted; for a loan, neither do apps and helpers its holder started before the job came in. Anything
+  started while the job waits, or anything else that names the simulator, still does, and so does `keepBooted`.
+  Set `idleShutdownWhileWaiting` to `false` for the old behavior.
+- A job that uses a simulator xq is shutting down, named or as a loan, waits until that is done, then boots it and
+  waits for the boot to finish before its command starts. `xq run`, `xq take` and the MCP tool `take` boot the loans
+  they use as they are too; `xq run --no-boot` skips those as well.
+
+### Added
+- The config key `idleShutdownWhileWaiting` (default `true`).
+- `xq status`, `xq sim list`, `xq sim idle` and the menu bar show the countdown for a loan whose job waits:
+  `lent to #7 shots (ends in 50 min), shutdown in 2 min while its job waits`.
+
 ### Fixed
 - The menu no longer runs off the bottom of the screen when it holds many jobs or simulators: its sections scroll,
   and the header and the footer stay in view.

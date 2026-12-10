@@ -163,10 +163,10 @@ extension XQMCP {
                 }
             }
             // A simulator lent to a shell above this server (xq sim take --owner) is used as it is
-            let (sims, notes) = Turn.withoutLoansAbove(picked.sims, pid: me, state: st,
-                                                        procs: st.leases.isEmpty ? ProcTable([]) : await ProcTable.current())
+            let (sims, loans, notes) = Turn.withoutLoansAbove(picked.sims, pid: me, state: st,
+                                                               procs: st.leases.isEmpty ? ProcTable([]) : await ProcTable.current())
             job = try Turn.enqueue(label: label, cwd: cwd, sims: sims.map(\.udid), waiter: me, agent: true,
-                                   allSims: picked.all, notes: notes)
+                                   allSims: picked.all, loans: loans, notes: notes)
             await PendingTakes.shared.add(job.id, .init(sims: sims, hold: .init(owner: owner, minutes: minutes)))
         }
         if job.phase == .running { return taken(job, sims: await Turn.bootSims(of: job), already: true) }

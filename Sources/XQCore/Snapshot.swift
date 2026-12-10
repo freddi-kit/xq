@@ -257,21 +257,29 @@ public enum Format {
         }
     }
 
+    /// Seconds until the menu bar app shuts sim down as unused (Scheduler.idleSims), nil if it is not counting down
+    static func idleLeft(_ sim: Sim, in snap: Snapshot) -> Int? {
+        guard sim.booted, snap.config.idleShutdownMinutes > 0, let since = snap.state.simIdleSince[sim.udid] else { return nil }
+        return max(0, Int(Double(snap.config.idleShutdownMinutes) * 60 - Date().timeIntervalSince(since)))
+    }
+
     public static func simLine(_ sim: Sim, in snap: Snapshot) -> String {
         var tags: [String] = [sim.booted ? "booted" : "shut down"]
         if snap.config.neverLends(sim.udid) { tags.append("never lent") }
         if snap.config.keepBooted.contains(sim.udid) { tags.append("kept booted") }
         if let l = snap.lease(sim.udid) {
             tags.append("lent to \(l.holder)" + (l.until.map { " (ends in \(duration(max(0, Int($0.timeIntervalSinceNow)))))" } ?? ""))
+            // Its holder's job only waits: how long until it is shut down (the job boots it when it starts)
+            if snap.config.idleShutdownWhileWaiting, Scheduler.waitingHolds(snap.state)[sim.udid] != nil,
+               let left = idleLeft(sim, in: snap) {
+                tags.append("shutdown in \(duration(left)) while its job waits")
+            }
         } else if let p = snap.simUsers[sim.udid] {
             tags.append("outside xq: \(p.displayName) pid \(p.pid)")
         } else if !snap.config.neverLends(sim.udid) {
             tags.append("free")
             // Unused: how long until it is shut down (the menu bar app shuts it down)
-            if sim.booted, snap.config.idleShutdownMinutes > 0, let since = snap.state.simIdleSince[sim.udid] {
-                let left = Double(snap.config.idleShutdownMinutes) * 60 - Date().timeIntervalSince(since)
-                tags.append("shutdown in \(duration(max(0, Int(left))))")
-            }
+            if let left = idleLeft(sim, in: snap) { tags.append("shutdown in \(duration(left))") }
         }
         let line = Lending.line(for: sim.udid, in: snap.state)
         if !line.isEmpty {

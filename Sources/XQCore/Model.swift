@@ -90,6 +90,10 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
     public var inside: [Int32] = []
     /// Borrowed every simulator (--sim all): they are not booted
     public var allSims = false
+    /// Simulators already lent to the caller (Turn.loansAbove) that the job uses as they are instead of borrowing them
+    /// again. While the job only waits, the idle shutdown may shut them down (Config.idleShutdownWhileWaiting); the
+    /// job boots them when it starts
+    public var loans: [String] = []
     /// What xq run noted about the job's simulators (Note.Kind), as it said them on standard error. xq status and
     /// the MCP tools show them too
     public var notes: [Note] = []
@@ -158,6 +162,7 @@ public struct Job: Codable, Equatable, Identifiable, Sendable {
         agentTake = try c.decodeIfPresent(Bool.self, forKey: .agentTake) ?? false
         inside = try c.decodeIfPresent([Int32].self, forKey: .inside) ?? []
         allSims = try c.decodeIfPresent(Bool.self, forKey: .allSims) ?? false
+        loans = try c.decodeIfPresent([String].self, forKey: .loans) ?? []
         notes = (try? c.decodeIfPresent([Note].self, forKey: .notes)) ?? []
     }
 
@@ -224,9 +229,13 @@ public struct Lease: Codable, Equatable, Sendable {
     /// Lent to boot a simulator that was shut down: until rampSeconds have passed, the next boot waits to see its load
     /// (Scheduler.bootBlocker)
     public var boot = false
+    /// Held by xq while it shuts the simulator down: a job that uses it (named, or as one of its Job.loans) waits until
+    /// it is done, then boots it
+    public var shutdown = false
 
     public init(udid: String, name: String, label: String, jobId: Int? = nil, until: Date? = nil, since: Date = Date(),
-                ownerPid: Int32? = nil, id: Int? = nil, agent: Bool = false, taker: Int32? = nil, boot: Bool = false) {
+                ownerPid: Int32? = nil, id: Int? = nil, agent: Bool = false, taker: Int32? = nil, boot: Bool = false,
+                shutdown: Bool = false) {
         self.udid = udid
         self.name = name
         self.label = label
@@ -238,6 +247,7 @@ public struct Lease: Codable, Equatable, Sendable {
         self.agent = agent
         self.taker = taker
         self.boot = boot
+        self.shutdown = shutdown
     }
 
     /// Who has it, as people see it: "#13 label" for one borrowed with a number, the label otherwise (a job's lease
@@ -257,6 +267,7 @@ public struct Lease: Codable, Equatable, Sendable {
         agent = try c.decodeIfPresent(Bool.self, forKey: .agent) ?? false
         taker = try c.decodeIfPresent(Int32.self, forKey: .taker)
         boot = try c.decodeIfPresent(Bool.self, forKey: .boot) ?? false
+        shutdown = try c.decodeIfPresent(Bool.self, forKey: .shutdown) ?? false
     }
 }
 
@@ -448,6 +459,9 @@ public struct Config: Codable, Equatable, Sendable {
     /// For idle shutdown: an idb_companion (idb's helper, which stays running for each simulator it has touched) never keeps a
     /// simulator booted, whenever it started. false: it counts like any other process that names the simulator
     public var idleShutdownIgnoresIdb = true
+    /// Idle shutdown also counts down for a simulator that only waiting jobs hold: one a waiting job named, or one lent
+    /// to a caller whose job waits in the queue and uses it as it is (Job.loans). The job boots it when it starts
+    public var idleShutdownWhileWaiting = true
     /// When adding one more, allow it if any CPU is free at all (even less than one job's estimate). Memory and thermal state are still checked
     public var squeeze = false
     /// Allow CPU load up to this many cores (defaults to the core count; set it higher to pack in more)
@@ -493,6 +507,7 @@ public struct Config: Codable, Equatable, Sendable {
         leaseMinutes = try c.decodeIfPresent(Int.self, forKey: .leaseMinutes) ?? d.leaseMinutes
         idleShutdownMinutes = try c.decodeIfPresent(Int.self, forKey: .idleShutdownMinutes) ?? d.idleShutdownMinutes
         idleShutdownIgnoresIdb = try c.decodeIfPresent(Bool.self, forKey: .idleShutdownIgnoresIdb) ?? d.idleShutdownIgnoresIdb
+        idleShutdownWhileWaiting = try c.decodeIfPresent(Bool.self, forKey: .idleShutdownWhileWaiting) ?? d.idleShutdownWhileWaiting
         squeeze = try c.decodeIfPresent(Bool.self, forKey: .squeeze) ?? d.squeeze
         coreLimit = try c.decodeIfPresent(Double.self, forKey: .coreLimit).flatMap { $0 > 0 ? $0 : nil }
         discountOwnJobs = try c.decodeIfPresent(Bool.self, forKey: .discountOwnJobs) ?? d.discountOwnJobs

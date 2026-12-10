@@ -291,9 +291,10 @@ import Testing
         var c = Config()
         c.idleShutdownMinutes = 10
         c.keepBooted = ["ccc"]
+        c.idleShutdownWhileWaiting = false
         var s = State()
         s.leases = [Lease(udid: "AAA", name: "17e", label: "manual")]
-        // Planned for a waiting job
+        // Planned for a waiting job (kept booted while idleShutdownWhileWaiting is off)
         s.jobs = [Job(id: 1, label: "ui", cwd: "/w", argv: ["x"], wrapperPid: 100, sims: ["EEE"])]
         let procs = ProcTable([
             Proc(pid: 100, ppid: 1, args: "xq run"),
@@ -321,6 +322,107 @@ import Testing
         // 0 never shuts down
         c.idleShutdownMinutes = 0
         #expect(Scheduler.idleSims(&s, sims: sims, procs: procs, config: c, now: t0.addingTimeInterval(9999)).isEmpty)
+    }
+
+    /// With idleShutdownWhileWaiting (the default), a simulator that only a waiting job named counts down too, even
+    /// though the waiting xq run and the shell that ran it name it in their arguments. Not once the job runs
+    @Test func aSimulatorOnlyAWaitingJobNamedCountsDown() {
+        var c = Config()
+        c.idleShutdownMinutes = 3
+        #expect(c.idleShutdownWhileWaiting)
+        let t0 = Date()
+        var s = State()
+        s.jobs = [Job(id: 1, label: "ui", cwd: "/w", argv: ["x"], wrapperPid: 100, sims: ["EEE"])]
+        let procs = ProcTable([Proc(pid: 50, ppid: 1, args: "/bin/zsh -c xq run --sim EEE -- ./uitest.sh", elapsed: 10),
+                               Proc(pid: 100, ppid: 50, args: "xq run --sim EEE -- ./uitest.sh", elapsed: 10)], taken: t0)
+        let one = [sims[4]]
+        _ = Scheduler.idleSims(&s, sims: one, procs: procs, config: c, now: t0)
+        #expect(Set(s.simIdleSince.keys) == ["EEE"])
+        #expect(Scheduler.idleSims(&s, sims: one, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["EEE"])
+
+        // Running, it is the job's
+        var running = State()
+        running.jobs = s.jobs
+        running.jobs[0].phase = .running
+        _ = Scheduler.idleSims(&running, sims: one, procs: procs, config: c, now: t0)
+        #expect(running.simIdleSince.isEmpty)
+        // Off: kept booted
+        c.idleShutdownWhileWaiting = false
+        var off = State()
+        off.jobs = s.jobs
+        _ = Scheduler.idleSims(&off, sims: one, procs: procs, config: c, now: t0)
+        #expect(off.simIdleSince.isEmpty)
+    }
+
+    /// A loan whose holder's job waits in the queue and uses it as it is (Job.loans) counts down: an app the holder
+    /// left running before the job came in does not keep it booted, one started while the job waits does, and so does
+    /// anything else that names it. Not while a running job uses it, nor while another loan or a job has it
+    @Test func aLoanWhoseJobWaitsCountsDown() {
+        var c = Config()
+        c.idleShutdownMinutes = 3
+        let t0 = Date()
+        func launchd(_ pid: Int32, of udid: String) -> Proc {
+            Proc(pid: pid, ppid: 1, args: "launchd_sim /Devices/\(udid)/data/var/run/launchd_bootstrap.plist")
+        }
+        func app(_ pid: Int32, under parent: Int32, in udid: String, startedAgo: Int) -> Proc {
+            Proc(pid: pid, ppid: parent, args: "/u/Library/Developer/CoreSimulator/Devices/\(udid)/data/Containers/Bundle/Application/X/App.app/App",
+                 elapsed: startedAgo)
+        }
+        var s = State()
+        // Lent an hour ago to the shell 50, whose job came in two minutes ago
+        s.leases = [Lease(udid: "AAA", name: "17e", label: "shots", since: t0.addingTimeInterval(-3600), id: 7, taker: 50)]
+        var job = Job(id: 8, label: "build", cwd: "/w", argv: ["x"], wrapperPid: 100, sims: [], created: t0.addingTimeInterval(-120))
+        job.loans = ["AAA"]
+        s.jobs = [job]
+        let shell = Proc(pid: 50, ppid: 1, args: "/bin/zsh -c xq run -- xcodebuild -destination id=AAA", elapsed: 3600)
+        let run = Proc(pid: 100, ppid: 50, args: "xq run -- xcodebuild -destination id=AAA", elapsed: 120)
+        let left = ProcTable([shell, run, launchd(20, of: "AAA"), app(21, under: 20, in: "AAA", startedAgo: 600)], taken: t0)
+        let one = [sims[0]]
+        _ = Scheduler.idleSims(&s, sims: one, procs: left, config: c, now: t0)
+        #expect(Set(s.simIdleSince.keys) == ["AAA"], "the app was left before the job came in")
+        #expect(Scheduler.idleSims(&s, sims: one, procs: left, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA"])
+
+        // An app started while the job waits, or something else that names it, keeps it booted
+        for busy in [app(22, under: 20, in: "AAA", startedAgo: 30),
+                     Proc(pid: 30, ppid: 1, args: "xcrun simctl io AAA recordVideo a.mp4", elapsed: 30)] {
+            var b = s
+            b.simIdleSince = [:]
+            _ = Scheduler.idleSims(&b, sims: one, procs: ProcTable([shell, run, launchd(20, of: "AAA"), busy], taken: t0),
+                                   config: c, now: t0)
+            #expect(b.simIdleSince.isEmpty, "\(busy.args)")
+        }
+        // A running job that uses it as it is
+        var running = s
+        running.jobs.append({ var r = Job(id: 9, label: "test", cwd: "/v", argv: ["x"], wrapperPid: 101, sims: [])
+                              r.phase = .running; r.loans = ["AAA"]; return r }())
+        #expect(Scheduler.waitingHolds(running).isEmpty)
+        // A loan that is not the job's (the job named it and waits for it), or a job's own lease
+        var other = s
+        other.jobs[0].loans = []
+        other.jobs[0].sims = ["AAA"]
+        #expect(Scheduler.waitingHolds(other).isEmpty)
+        var leased = s
+        leased.leases[0].jobId = 3
+        #expect(Scheduler.waitingHolds(leased).isEmpty)
+    }
+
+    /// While xq shuts a simulator down, a job that uses it (named, or as a loan used as it is) waits; then it may start
+    @Test func aJobWaitsWhileItsSimulatorShutsDown() {
+        let c = Config()
+        var s = State()
+        var job = Job(id: 8, label: "build", cwd: "/w", argv: ["x"], wrapperPid: 100, sims: ["BBB"])
+        job.loans = ["AAA"]
+        s.jobs = [job]
+        let procs = ProcTable([])
+        let loan = Lease(udid: "AAA", name: "17e", label: "shots", id: 7, taker: 50)
+        s.leases = [loan]
+        #expect(Scheduler.blocker(for: 8, state: s, procs: procs, config: c) == nil, "its own loan is used as it is")
+        for u in ["AAA", "BBB"] {
+            var down = s
+            let l = Lease(udid: u, name: u, label: "xq (idle shutdown)", ownerPid: 1, shutdown: true)
+            down.leases.append(l)
+            #expect(Scheduler.blocker(for: 8, state: down, procs: procs, config: c) == .simLeased(l), "\(u)")
+        }
     }
 
     /// An app left running by the job that held the simulator does not keep it booted; one started after it was given
