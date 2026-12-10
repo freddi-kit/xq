@@ -63,7 +63,7 @@ struct RunCommand: AsyncParsableCommand {
     @Flag(name: .customLong("no-nice"), help: "Do not lower the command's priority.")
     var noNice = false
 
-    @Flag(name: .customLong("no-boot"), help: "Do not boot borrowed simulators that are shut down.")
+    @Flag(name: .customLong("no-boot"), help: "Do not boot borrowed simulators, or loans used as they are, that are shut down.")
     var noBoot = false
 
     @Argument(parsing: .captureForPassthrough, help: "The command to run (after --).")
@@ -238,6 +238,7 @@ struct RunCommand: AsyncParsableCommand {
             job.userCores = userCores
             job.userGB = userGB
             job.allSims = all
+            job.loans = asIs
             job.notes = notes
             s.jobs.append(job)
             if front { s.moveToFront(id) }
@@ -259,10 +260,12 @@ struct RunCommand: AsyncParsableCommand {
         let waitStart = Date()
         _ = await waitForTurn(id: id, label: lab, sims: sims)
 
-        // borrowed simulators that are shut down are booted (the menu bar shuts unused ones down)
-        if !noBoot, !all, !udids.isEmpty {
+        // Borrowed simulators that are shut down are booted (the menu bar shuts unused ones down), and so are the loans
+        // used as they are (shut down while the job waited: idleShutdownWhileWaiting). The command starts once they are up
+        let boots = (all ? [] : udids) + asIs
+        if !noBoot, !boots.isEmpty {
             let now = await Sims.list(xcode: xcode)
-            for u in udids {
+            for u in boots {
                 guard let s = now.first(where: { $0.udid == u }), !s.booted else { continue }
                 say("#\(id) \(lab): booting \(s.name)")
                 await Sims.boot(u, xcode: xcode)

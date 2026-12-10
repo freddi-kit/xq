@@ -100,14 +100,16 @@ public enum Turn {
     // MARK: Takes
 
     /// Queue a take. waiter: the process that waits for it and moves it along with step. agent: made by the MCP tool take
+    /// loans: simulators lent to the caller that the turn uses as they are (Job.loans)
     public static func enqueue(label: String, cwd: String, sims: [String], waiter: Int32, agent: Bool = false,
-                               allSims: Bool = false, notes: [Job.Note] = []) throws -> Job {
+                               allSims: Bool = false, loans: [String] = [], notes: [Job.Note] = []) throws -> Job {
         let job = try Store.update { s -> Job in
             let id = s.nextId
             s.nextId += 1
             var job = Job(id: id, label: label, cwd: cwd, argv: [], wrapperPid: waiter, sims: sims)
             job.agentTake = agent
             job.allSims = allSims
+            job.loans = loans
             job.notes = notes
             s.jobs.append(job)
             return job
@@ -154,12 +156,12 @@ public enum Turn {
     }
 
     /// Leaves out the simulators already lent to pid or a process above it (loansAbove): a turn uses them as they
-    /// are. Returns the rest, and a simHeld note for each one left out
+    /// are. Returns the rest, the ones left out (Job.loans), and a simHeld note for each one left out
     public static func withoutLoansAbove(_ sims: [Sim], pid: Int32, jobId: Int? = nil, state s: State,
-                                         procs: ProcTable) -> (sims: [Sim], notes: [Job.Note]) {
+                                         procs: ProcTable) -> (sims: [Sim], loans: [String], notes: [Job.Note]) {
         let mine = loansAbove(pid, jobId: jobId, state: s, procs: procs).filter { l in sims.contains { $0.udid == l.udid } }
         let notes = mine.map { Job.Note.held($0, by: "turn") }
-        return (sims.filter { s in !mine.contains { $0.udid == s.udid } }, notes)
+        return (sims.filter { s in !mine.contains { $0.udid == s.udid } }, mine.map(\.udid), notes)
     }
 
     /// Running MCP takes whose owner (an agent's process) is above pid: pid may belong to one of their agents
@@ -185,12 +187,13 @@ public enum Turn {
         return job
     }
 
-    /// Boots the simulators of a job that are shut down. Returns them as they are now (name, OS)
+    /// Boots the simulators of a job that are shut down, and the loans it uses as they are (Job.loans: the idle
+    /// shutdown may have shut them down while it waited). Returns the job's simulators as they are now (name, OS)
     public static func bootSims(of job: Job) async -> [Sim] {
-        guard !job.sims.isEmpty else { return [] }
+        guard !job.sims.isEmpty || !job.loans.isEmpty else { return [] }
         let xcode = try? await Xcodes.resolve()
         let all = await Sims.list(xcode: xcode)
-        for u in job.sims where !job.allSims {
+        for u in (job.allSims ? [] : job.sims) + job.loans {
             if let s = all.first(where: { $0.udid == u }), !s.booted { await Sims.boot(u, xcode: xcode) }
         }
         return job.sims.compactMap { u in all.first { $0.udid == u } }

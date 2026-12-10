@@ -77,7 +77,8 @@ struct TakeCommand: AsyncParsableCommand {
         let lab = label ?? "by hand in \((cwd as NSString).lastPathComponent)"
         let job: Job
         do {
-            job = try Turn.enqueue(label: lab, cwd: cwd, sims: udids, waiter: getpid(), allSims: all, notes: kept.notes)
+            job = try Turn.enqueue(label: lab, cwd: cwd, sims: udids, waiter: getpid(), allSims: all, loans: kept.loans,
+                                   notes: kept.notes)
         } catch { fail("cannot write the state: \(error)") }
         for n in kept.notes { say("#\(job.id) \(lab): \(n.line)") }
         if noWait {

@@ -197,6 +197,10 @@ public enum Scheduler {
             if let l = s.leases.first(where: { $0.udid == u && $0.jobId != id }) { return .simLeased(l) }
             if let w = s.simWaits.first(where: { $0.udid == u && $0.id < job.id }) { return .simWaited(w) }
         }
+        // A loan it uses as it is: only while xq shuts it down (then the job boots it once that is done)
+        for u in job.loans {
+            if let l = s.leases.first(where: { $0.udid == u && $0.shutdown }) { return .simLeased(l) }
+        }
         return nil
     }
 
@@ -375,6 +379,7 @@ public enum Scheduler {
     /// app left open, or a helper such as idb_companion that stays per simulator. What started later, or in a simulator xq never
     /// lent, counts, and so does a watched process (an xcodebuild outside xq) whenever it started. An idb_companion never counts
     /// while config.idleShutdownIgnoresIdb is on (the default). Those in keepBooted are excluded.
+    /// With config.idleShutdownWhileWaiting (the default), one that only waiting jobs hold (waitingHolds) counts down too.
     /// Returns those that have stayed this way for config.idleShutdownMinutes (the caller shuts them down). Advances s.simIdleSince
     public static func idleSims(_ s: inout State, sims: [Sim], procs: ProcTable, config: Config, now: Date = Date()) -> [Sim] {
         guard config.idleShutdownMinutes > 0 else {
@@ -384,15 +389,20 @@ public enum Scheduler {
         let booted = sims.filter(\.booted).map(\.udid)
         let users = procs.simUsers(booted)
         let apps = procs.simAppStarts(booted)
-        let held = s.heldSims
+        let waiting = config.idleShutdownWhileWaiting ? waitingHolds(s) : [:]
+        let held = s.heldSims.subtracting(waiting.keys)
+        // A waiting xq run names the simulator in its arguments, and so may the shell or script that ran it
+        let waiters = Set(s.waiting.flatMap { [$0.wrapperPid] + procs.ancestors(of: $0.wrapperPid) })
         var out: [Sim] = []
         var next: [String: Date] = [:]
         for sim in sims where sim.booted {
-            // A few seconds of slack: ps gives whole seconds, and the job may launch the app just before it gives the simulator back
-            let returned = s.simReturned[sim.udid]
+            // A few seconds of slack: ps gives whole seconds, and the job may launch the app just before it gives the simulator back.
+            // For a loan whose job waits, what started before the job came in was its holder's, left behind
+            let returned = [s.simReturned[sim.udid], waiting[sim.udid] ?? nil].compactMap { $0 }.max()
             let new = { (started: Date) in returned.map { started > $0.addingTimeInterval(5) } ?? true }
             let user = users[sim.udid, default: []].contains { p in
                 if config.idleShutdownIgnoresIdb, p.command == "idb_companion" { return false }
+                if waiting[sim.udid] != nil, waiters.contains(p.pid) { return false }
                 return p.names.contains(where: config.watch.contains) || new(procs.started(p))
             }
             let busy = held.contains(sim.udid) || user || apps[sim.udid].map(new) == true
@@ -406,6 +416,28 @@ public enum Scheduler {
             }
         }
         s.simIdleSince = next
+        return out
+    }
+
+    /// Simulators that only waiting jobs hold, for idle shutdown (Config.idleShutdownWhileWaiting): one a waiting job
+    /// named that nobody has been lent, and one lent (without a job) to a caller whose waiting job uses it as it is
+    /// (Job.loans). Neither when a running job names it or uses it. The value is when the first such job came in, for
+    /// a loan (what its holder started before then was left behind), and nil for a named one (the usual rule:
+    /// State.simReturned)
+    public static func waitingHolds(_ s: State) -> [String: Date?] {
+        let running = Set(s.running.flatMap { $0.sims + $0.loans })
+        var out: [String: Date?] = [:]
+        for j in s.waiting {
+            for u in j.sims where !running.contains(u) && !s.leases.contains(where: { $0.udid == u }) {
+                if out[u] == nil { out[u] = .some(nil) }
+            }
+            for u in j.loans where !running.contains(u) && !j.sims.contains(u) {
+                let leases = s.leases.filter { $0.udid == u }
+                guard leases.count == 1, leases[0].jobId == nil, !leases[0].shutdown else { continue }
+                let since = [out[u] ?? nil, j.created].compactMap { $0 }.min()
+                out[u] = since
+            }
+        }
         return out
     }
 
