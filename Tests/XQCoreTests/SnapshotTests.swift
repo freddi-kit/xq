@@ -200,9 +200,9 @@ import Testing
         c.policy = "agent"
         var (s, procs) = busy()
         let waiting = await Snapshot.make(state: s, config: c, procs: procs, sims: [], resources: Self.roomy, evaluatePolicy: false)
-        #expect(waiting.slotText == "policy: agent (an agent or a person admits each job beyond slots 1)")
+        #expect(waiting.slotText == "policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots 1)")
         #expect(waiting.roomText == "no room for one more: waiting for an agent to admit it (xq admit 2, or the MCP tool admit)")
-        #expect(!waiting.room.fits && waiting.room.reason.hasPrefix("an agent or a person admits each job beyond slots"))
+        #expect(!waiting.room.fits && waiting.room.reason.hasPrefix("an agent or a person admits each job, and each simulator to boot for a loan, beyond slots"))
 
         s.decide(2, .init(kind: .admit, reason: nil, by: "test"))
         let admitted = await Snapshot.make(state: s, config: c, procs: procs, sims: [], resources: Self.roomy, evaluatePolicy: false)
@@ -212,7 +212,7 @@ import Testing
         s.jobs.removeAll { $0.id == 2 }
         c.agentTimeoutSeconds = 90
         let nobody = await Snapshot.make(state: s, config: c, procs: procs, sims: [], resources: Self.roomy, evaluatePolicy: false)
-        #expect(nobody.slotText == "policy: agent (an agent or a person admits each job beyond slots 1, or the built-in rule after 90 s)")
+        #expect(nobody.slotText == "policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots 1, or the built-in rule after 90 s)")
         #expect(nobody.roomText == "one more starts when an agent or a person admits it (xq admit, or the MCP tool admit)")
         #expect(!nobody.room.fits)
     }

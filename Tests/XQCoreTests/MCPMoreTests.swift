@@ -133,10 +133,10 @@ import Testing
         #expect(XQMCP.outcomeText(.failed("gate.js: boom"), config: c) == "failed: gate.js: boom (the built-in rule decides)")
         #expect(XQMCP.outcomeText(.builtin, config: c) == "built-in (see the built-in rule below)")
         c.policy = "agent"
-        #expect(XQMCP.outcomeText(.builtin, config: c) == "an agent or a person admits each job beyond slots")
+        #expect(XQMCP.outcomeText(.builtin, config: c) == "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots")
         c.agentTimeoutSeconds = 45
         #expect(XQMCP.outcomeText(.builtin, config: c)
-            == "an agent or a person admits each job beyond slots (the built-in rule decides after 45 s)")
+            == "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots (the built-in rule decides after 45 s)")
         try Data("function decide(ctx) {}".utf8).write(to: home.appendingPathComponent("policies/gate.js"))
         c.policy = "gate"
         Store.$home.withValue(home) {
