@@ -27,6 +27,8 @@ public enum Scheduler {
         case policy(String)
         /// A hold keeps the job waiting (job id, the hold)
         case held(Int, Job.Decision)
+        /// Booting a simulator for a loan would go beyond maxBootedSimulators (booted or booting now, the limit)
+        case booted(Int, Int)
         /// The agent policy: waiting for an agent or a person to admit the job (job id, seconds until the built-in
         /// rule decides instead, if agentTimeoutSeconds is set)
         case awaitingAgent(Int, Int?)
@@ -46,6 +48,7 @@ public enum Scheduler {
             case .simWaited(let w): "#\(w.id) \(w.label) waits for simulator \(w.name) first"
             case .policy(let why): why
             case .held(let id, let d): "\(d.text) (until xq admit \(id) or xq release \(id))"
+            case .booted(let n, let limit): "\(n) of at most \(limit) simulators are booted (maxBootedSimulators)"
             case .awaitingAgent(let id, let left):
                 "waiting for an agent to admit it (xq admit \(id), or the MCP tool admit)"
                     + (left.map { ", or the built-in rule decides in \(Format.duration($0))" } ?? "")
@@ -66,6 +69,7 @@ public enum Scheduler {
             case .simWaited: "simWaited"
             case .policy: "policy"
             case .held: "held"
+            case .booted: "booted"
             case .awaitingAgent: "awaitingAgent"
             }
         }
@@ -75,7 +79,7 @@ public enum Scheduler {
         public func waitsForRoom(_ job: Job) -> Bool {
             switch self {
             case .full: !job.solo
-            case .ramp, .resources, .policy, .awaitingAgent: true
+            case .ramp, .resources, .policy, .awaitingAgent, .booted: true
             default: false
             }
         }
@@ -233,7 +237,8 @@ public enum Scheduler {
         w.boots && sims.first { $0.udid == w.udid }?.booted == false
     }
 
-    /// Why wait w may not boot its simulator yet (nil means it may). Booting one takes room, as one more job does:
+    /// Why wait w may not boot its simulator yet (nil means it may). First, at most maxBootedSimulators may be booted
+    /// (counting those lent to boot that are still booting). Then booting one takes room, as one more job does:
     /// while fewer than slots are busy it always may, and beyond slots the policy decides (a script, an agent's
     /// admit, or the built-in rule with a simulator's estimate, Planner.boot). Lending a booted simulator, or one
     /// that is not to be booted, needs no room, and an admit skips this check. The ramp-up pause also counts the
@@ -242,6 +247,11 @@ public enum Scheduler {
                                    resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
                                    now: Date = Date()) -> Blocker? {
         guard boots(w, sims: sims), !w.admitted else { return nil }
+        if let limit = config.maxBootedSimulators {
+            let booting = s.leases.filter { l in l.boot && sims.first { $0.udid == l.udid }?.booted == false }.count
+            let n = sims.filter(\.booted).count + booting
+            if n >= limit { return .booted(n, limit) }
+        }
         let running = s.running
         let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
         let foreignRoots = procs.roots(of: foreign)

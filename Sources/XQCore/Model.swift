@@ -437,6 +437,9 @@ public struct Config: Codable, Equatable, Sendable {
     public var neverUse: [String] = []
     /// Simulators never shut down (UDIDs), not even by sim tidy
     public var keepBooted: [String] = []
+    /// At most this many simulators booted at once: beyond it, booting one for a loan (xq sim take, the MCP tool
+    /// sim_take) waits. Every booted simulator counts, also those of jobs and those booted outside xq. nil: no limit
+    public var maxBootedSimulators: Int?
     /// Lease length for xq sim take (minutes)
     public var leaseMinutes = 60
     /// Shut down a simulator after it has been unused for this many minutes (checked by the menu bar app; 0 disables).
@@ -486,6 +489,7 @@ public struct Config: Codable, Equatable, Sendable {
         watch = try c.decodeIfPresent([String].self, forKey: .watch) ?? d.watch
         neverUse = try c.decodeIfPresent([String].self, forKey: .neverUse) ?? d.neverUse
         keepBooted = try c.decodeIfPresent([String].self, forKey: .keepBooted) ?? d.keepBooted
+        maxBootedSimulators = try c.decodeIfPresent(Int.self, forKey: .maxBootedSimulators).flatMap { $0 > 0 ? $0 : nil }
         leaseMinutes = try c.decodeIfPresent(Int.self, forKey: .leaseMinutes) ?? d.leaseMinutes
         idleShutdownMinutes = try c.decodeIfPresent(Int.self, forKey: .idleShutdownMinutes) ?? d.idleShutdownMinutes
         idleShutdownIgnoresIdb = try c.decodeIfPresent(Bool.self, forKey: .idleShutdownIgnoresIdb) ?? d.idleShutdownIgnoresIdb

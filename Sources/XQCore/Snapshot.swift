@@ -129,10 +129,14 @@ public struct Snapshot: Sendable {
 
     /// Slot summary, e.g. "limit 2 (automatic: 10 cores ÷ 4 cores per job)"
     public var slotText: String {
+        slotsAndPolicyText + (config.maxBootedSimulators.map { "; at most \($0) simulators booted" } ?? "")
+    }
+
+    private var slotsAndPolicyText: String {
         if let label = Policy.label(config) { return "policy: \(label) (it decides beyond slots \(max(1, config.slots)))" }
         if Policy.byAgent(config) {
             let t = config.agentTimeoutSeconds
-            return "policy: agent (an agent or a person admits each job beyond slots \(max(1, config.slots))"
+            return "policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots \(max(1, config.slots))"
                 + (t > 0 ? String(format: ", or the built-in rule after %g s)", t) : ")")
         }
         let c = Planner.capacity(config: config, resources: resources, history: state.history)
@@ -156,7 +160,7 @@ public struct Snapshot: Sendable {
         if let free = freeSlotText { return (true, free) }
         if Policy.byAgent(config) {
             if let head = state.waiting.first, head.admitted { return (true, "#\(head.id) is admitted") }
-            return (false, "an agent or a person admits each job beyond slots (xq admit, or the MCP tool admit)")
+            return (false, "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots (xq admit, or the MCP tool admit)")
         }
         switch policy {
         case .decided(let d): return (d.allow, d.reason)

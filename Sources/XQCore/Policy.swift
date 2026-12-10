@@ -29,7 +29,7 @@ public enum Policy {
     public static let builtins: [(name: String, summary: String)] = [
         ("cores", "CPU cores: one more when the estimated cores fit (squeeze, coreLimit, cpuScope). The default"),
         ("sims", "count of jobs from memory; checks free memory, memory pressure, heat and ramp-up, not CPU"),
-        ("agent", "an agent (MCP tool admit) or a person (xq admit) admits each job beyond slots"),
+        ("agent", "an agent (MCP tool admit) or a person (xq admit) admits each job, and each simulator to boot for a loan, beyond slots"),
     ]
 
     /// The built-in policy that waits for an agent or a person to admit each job beyond slots

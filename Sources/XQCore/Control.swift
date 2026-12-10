@@ -187,6 +187,16 @@ public enum Control {
 
     // MARK: Simulators
 
+    /// Set maxBootedSimulators in the config in use (nil or 0: no limit). by: who did it, for the log
+    public static func setMaxBootedSimulators(_ n: Int?, by: String) throws {
+        let n = n.flatMap { $0 > 0 ? $0 : nil }
+        try Store.setConfigValue("maxBootedSimulators", n)
+        Log.sims.notice("""
+            maxBootedSimulators: \(n.map(String.init) ?? "no limit", privacy: .public) \
+            (\(by, privacy: .public), config \(Store.activeConfig.name, privacy: .public))
+            """)
+    }
+
     /// Leases that `key` names: a number (#13), a simulator name, a UDID, or the first characters of a UDID (at
     /// least 4, naming one simulator, as Sims.resolve takes them). A number names only that loan: a short bare number
     /// is never taken for the start of a UDID

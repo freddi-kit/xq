@@ -165,8 +165,17 @@ A simulator to boot for a loan waits for an admit in the same way, beyond `slots
 
 Borrowing a simulator without a job (`xq sim take`, the MCP tool `sim_take`) does not take a slot, and lending one
 that is already booted needs no room. Booting one that is shut down does: it costs about a core while it starts and
-a couple of GB while it runs. So once the simulator is free and its turn has come, booting it is let in like one
-more job:
+a couple of GB while it runs. So once the simulator is free and its turn has come, booting it is checked twice.
+
+First, if `maxBootedSimulators` is set, at most that many simulators may be booted at once. Every booted simulator
+counts, also those of jobs and those booted outside xq, and so does one just lent to boot that is still booting.
+Beyond it the wait says `booting it waits for room: 4 of at most 4 simulators are booted (maxBootedSimulators)` until
+one shuts down (idle shutdown, or **Shut down** in the menu bar). This holds under every policy. The menu bar's
+**Sims** chip shows the limit and sets it for everyone. Under the `agent` policy an agent may set it too, with the MCP
+tool `sim_limit` (`max: 0` for no limit); the change is logged, and the chip and `xq status`
+(`at most 4 simulators booted`) show it. Under another policy, `sim_limit` only reads it.
+
+Then booting it is let in like one more job:
 
 - while fewer than `slots` jobs (and watched programs outside xq) are running, it boots at once;
 - beyond `slots`, the policy decides:
@@ -177,7 +186,7 @@ more job:
   - a script is asked with `ctx.job.kind` set to `"simulator"`. It may return nothing to leave it to the built-in
     rule, as for a job.
 
-`xq sim take --no-boot` never boots the simulator, so it skips this check. A job that borrows simulators
+`xq sim take --no-boot` never boots the simulator, so it skips both checks, and an admit skips both too. A job that borrows simulators
 (`xq run --sim`, `xq take --sim`, `simulators` in the MCP tool `take`) gets the room check as a job, so its
 simulators boot without another one.
 

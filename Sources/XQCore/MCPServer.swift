@@ -126,6 +126,16 @@ public enum XQMCP {
              inputSchema: schema(), annotations: readOnly),
         simTakeTool,
         simGiveTool,
+        Tool(name: "sim_limit", description: """
+            How many simulators may be booted at once (maxBootedSimulators): beyond it, booting one for sim_take or \
+            xq sim take waits until one shuts down. Every booted simulator counts, also those of jobs and those \
+            booted outside xq. Without `max`, it only answers the limit and how many are booted. Under the agent \
+            policy, an agent may change it for everyone on this Mac (0 for no limit), for example when the Mac is \
+            short of memory; the person sees the limit in the menu bar and xq status, and the change is logged. \
+            Under another policy, only the person changes it (the menu bar, or the config).
+            """,
+             inputSchema: schema(["max": ["type": "integer", "description": "The most simulators booted at once; 0 for no limit."]]),
+             annotations: steering),
         Tool(name: "policy_list", description: """
             The policies that can be chosen and the one in use. A policy decides whether one more job may start \
             beyond `slots`: built-in ones (cores, sims, agent) and JavaScript scripts.
@@ -233,8 +243,27 @@ public enum XQMCP {
             return Answer(text: what + ".", json: ["job": jobJSON(job), "signal": "SIGTERM"])
         case "sim_list":
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
-            return Answer(text: snap.sims.isEmpty ? "no simulators found" : snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
-                          json: ["simulators": snap.sims.map { simJSON($0, in: snap) }])
+            let limit = snap.config.maxBootedSimulators.map { "at most \($0) simulators booted (\(snap.sims.filter(\.booted).count) now)\n" } ?? ""
+            return Answer(text: snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
+                          json: ["simulators": snap.sims.map { simJSON($0, in: snap) },
+                                 "maxBooted": snap.config.maxBootedSimulators as Any? ?? NSNull(),
+                                 "booted": snap.sims.filter(\.booted).count])
+        case "sim_limit":
+            if let n = a.int("max") {
+                guard n >= 0 else { throw ToolError("max must be 0 (no limit) or more") }
+                guard Policy.byAgent(Store.config()) else {
+                    throw ToolError("""
+                        only under the agent policy may an agent change it (the policy is \(Policy.name(Store.config()))); \
+                        ask the person to change it in the menu bar or in the config (maxBootedSimulators)
+                        """)
+                }
+                try Control.setMaxBootedSimulators(n, by: "MCP")
+            }
+            let limit = Store.config().maxBootedSimulators
+            let booted = await Sims.list().filter(\.booted).count
+            let text = (limit.map { "at most \($0) simulators booted" } ?? "no limit on booted simulators")
+                + " (\(booted) booted now, config \(Store.activeConfig.name))"
+            return Answer(text: text, json: ["max": limit as Any? ?? NSNull(), "booted": booted, "config": Store.activeConfig.name])
         case "guide":
             return Answer(text: AgentGuide.text, json: ["guide": AgentGuide.text, "version": XQVersion.current])
         case "take":
@@ -504,7 +533,7 @@ public enum XQMCP {
         case .failed(let why): "failed: \(why) (the built-in rule decides)"
         case .builtin:
             if Policy.byAgent(config) {
-                "an agent or a person admits each job beyond slots"
+                "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots"
                     + (config.agentTimeoutSeconds > 0 ? String(format: " (the built-in rule decides after %g s)", config.agentTimeoutSeconds) : "")
             } else if Policy.isCustom(config) {
                 "not asked (the job is admitted or held), or it returned nothing (the built-in rule decides)"
