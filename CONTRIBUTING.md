@@ -32,8 +32,9 @@ folder still applies.
 export XQ_HOME=$(mktemp -d)
 .build/debug/xq run --label demo -- sleep 30 &
 .build/debug/xq status
-.build/debug/xq-menu --render menu.png    # draw the menu for this state into an image
-.build/debug/xq log -f                     # watch what xq does
+.build/debug/xq-menu --render menu.png            # draw the menu for this state into an image
+.build/debug/xq-menu --render-settings settings.png # draw the Settings window for this config
+.build/debug/xq log -f                             # watch what xq does
 ```
 
 A build from a checkout uses the package's `policies/` folder as its bundled policies, so you can edit them in place.

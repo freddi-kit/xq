@@ -5,6 +5,13 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A Settings window in the menu bar app.** The menu's **Settings** button (next to **Quit**) opens a read-only
+  window that names the config file in use and its path, with **Open** and **Finder**, and lists every key with its
+  value, default and meaning, in the groups of docs/configuration.md. Values that differ from the default are orange;
+  keys xq does not know (a typo, or a key of another version) are listed apart, since xq ignores them. The window
+  follows the file while it is open. `xq-menu --render-settings image.png [--dark]` renders it to an image.
+
 ## [0.6.0] - 2026-12-10
 
 ### Changed

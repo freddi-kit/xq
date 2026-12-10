@@ -390,13 +390,15 @@ button: return it first. If someone borrows it in the meantime, nothing is shut 
 labeled `xq (shutting down)` makes anyone who tries to borrow it wait, as idle shutdown does.
 
 The menu bar app is not inside any project, so it shows and changes your own settings in `~/.xq/`. Its **Policy**
-menu lists the built-in policies, your scripts and the bundled ones.
+menu lists the built-in policies, your scripts and the bundled ones. The **Settings** button in the footer opens a
+read-only window with every key of the config in use (see [Configuration](configuration.md#seeing-the-config-in-use)).
 
-Render the menu to an image without opening it (useful for checking the layout):
+Render the menu or the Settings window to an image without opening it (useful for checking the layout):
 
 ```sh
 xq-menu --render menu.png          # light
 xq-menu --render menu-dark.png --dark
+xq-menu --render-settings settings.png [--dark]
 ```
 
 ## The MCP server (`xq mcp`)
