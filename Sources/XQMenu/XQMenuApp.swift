@@ -213,7 +213,12 @@ final class MenuModel {
         confirmingSim = nil
         shuttingDown.insert(sim.udid)
         Task {
-            try? await Sims.shutdownNow(sim, by: "menu")
+            do {
+                try await Sims.shutdownNow(sim, by: "menu")
+            } catch {
+                // Someone borrowed it (or asked for it) between the click and now
+                Log.sims.notice("menu: \(String(describing: error), privacy: .public)")
+            }
             shuttingDown.remove(sim.udid)
             refresh()
         }
