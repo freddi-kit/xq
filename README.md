@@ -12,8 +12,8 @@ them in line. It runs heavy commands one after another, or several side by side 
 each simulator to one job at a time and shuts down the ones nobody uses.
 
 <p align="center">
-  <img src="docs/images/menu-light.png" width="400" alt="The xq menu bar app showing two running jobs (MyApp UI tests, Widgets UI tests), one waiting job (Sketchbook archive), #7 Sketchbook screenshots waiting for the simulator iPhone 17e with a Cancel button, a free booted simulator with a Shut down button, machine load and recent history">
-  <img src="docs/images/menu-dark.png" width="400" alt="The same menu in dark mode: two running jobs, one waiting job, a simulator wait, a free simulator with a Shut down button, machine load and recent history">
+  <img src="docs/images/menu-light.png" width="400" alt="The xq menu bar app showing machine load, the Policy, Sims and Config choosers, two running jobs (MyApp UI tests, Widgets UI tests), under Waiting the job Sketchbook archive with Admit and Cancel and #7 Sketchbook screenshots waiting for the simulator iPhone 17e, two free booted simulators with Shut down buttons, recent history, and the Settings and Quit buttons">
+  <img src="docs/images/menu-dark.png" width="400" alt="The same menu in dark mode: two running jobs, a waiting job and a simulator wait, free simulators with Shut down buttons, recent history, and the Settings and Quit buttons">
 </p>
 
 - **`xq`** is a command-line tool: wait for a turn, borrow simulators, see what is going on.
