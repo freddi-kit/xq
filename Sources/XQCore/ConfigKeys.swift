@@ -92,7 +92,7 @@ public enum ConfigKeys {
     }
 
     /// Whether text reads as a JSON value ("3", "true", "\"cores\"", "[]") rather than words
-    static func isJSON(_ text: String) -> Bool {
+    public static func isJSON(_ text: String) -> Bool {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])) != nil
     }
 
@@ -103,9 +103,13 @@ public enum ConfigKeys {
         return object
     }
 
-    /// One value as compact JSON
+    /// One value as JSON on one line, with a space after each comma between items (so that it wraps between them)
     static func text(_ value: Any) -> String {
         if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return n.boolValue ? "true" : "false" }
+        if let a = value as? [Any] { return "[" + a.map(text).joined(separator: ", ") + "]" }
+        if let d = value as? [String: Any] {
+            return "{" + d.keys.sorted().map { "\(text($0)): \(text(d[$0] as Any))" }.joined(separator: ", ") + "}"
+        }
         guard JSONSerialization.isValidJSONObject([value]),
               let data = try? JSONSerialization.data(withJSONObject: [value], options: [.sortedKeys, .withoutEscapingSlashes]) else {
             return "\(value)"

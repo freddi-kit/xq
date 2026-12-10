@@ -14,11 +14,17 @@ enum SettingsWindow {
 
     static func show() {
         if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
+            let host = NSHostingController(rootView: SettingsView())
+            // The window keeps the size it is given (the table scrolls inside it) instead of growing to the table's height
+            host.sizingOptions = []
+            let w = NSWindow(contentViewController: host)
             w.identifier = identifier
             w.title = "xq Settings"
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            w.setContentSize(NSSize(width: 560, height: 640))
+            // Never taller than the screen below the menu bar
+            let room = NSScreen.main?.visibleFrame.height ?? 800
+            w.setContentSize(NSSize(width: 860, height: min(680, room - 60)))
+            w.contentMinSize = NSSize(width: 720, height: 320)
             w.isReleasedWhenClosed = false
             w.center()
             window = w
@@ -82,7 +88,7 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 10)
         }
-        .frame(minWidth: 460, idealWidth: 560, minHeight: rendering ? nil : 320)
+        .frame(minWidth: 720, idealWidth: 860, minHeight: rendering ? nil : 320)
         // Follows the file while the window is open
         .task {
             guard !rendering else { return }
@@ -118,26 +124,43 @@ struct SettingsView: View {
         .padding(16)
     }
 
+    /// One table: Key, Value, Default and Meaning, with a heading row for each group. A Grid rather than a Table, so
+    /// that it can also be rendered to an image (an AppKit table cannot)
     private var sections: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 0) {
+            GridRow {
+                ForEach(["Key", "Value", "Default", "Meaning"], id: \.self) { title in
+                    Text(title.uppercased()).font(.caption2.weight(.bold)).tracking(0.6).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.bottom, 6)
+            Divider()
             ForEach(ConfigKeys.groups, id: \.self) { group in
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionTitle(group, count: nil, tint: Tint.builds)
-                    ForEach(model.rows.filter { $0.key.group == group }) { row($0) }
+                GridRow {
+                    Text(group.uppercased()).font(.caption2.weight(.bold)).tracking(0.6).foregroundStyle(Tint.builds)
+                        .gridCellColumns(4)
+                }
+                .padding(.top, 14).padding(.bottom, 4)
+                ForEach(model.rows.filter { $0.key.group == group }) { r in
+                    row(r)
+                    Divider().opacity(0.6)
                 }
             }
             if !model.unknown.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionTitle("Not known to xq", count: model.unknown.count, tint: Tint.bad)
-                    ForEach(model.unknown, id: \.name) { u in
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(u.name).font(.callout.monospaced().weight(.medium))
-                            Spacer(minLength: 12)
-                            Text(u.value).font(.callout.monospaced()).foregroundStyle(.secondary)
-                        }
+                GridRow {
+                    Text("NOT KNOWN TO XQ").font(.caption2.weight(.bold)).tracking(0.6).foregroundStyle(Tint.bad)
+                        .gridCellColumns(4)
+                }
+                .padding(.top, 14).padding(.bottom, 4)
+                ForEach(model.unknown, id: \.name) { u in
+                    GridRow {
+                        Text(u.name).font(.callout.monospaced().weight(.medium)).foregroundStyle(Tint.bad)
+                        Text(u.value).font(.callout.monospaced()).foregroundStyle(.secondary)
+                        Text("")
+                        meaning("A typo, or a key of another version of xq: it is ignored")
                     }
-                    Text("A typo, or a key of another version of xq: it is ignored.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+                    Divider().opacity(0.6)
                 }
             }
         }
@@ -146,22 +169,31 @@ struct SettingsView: View {
     }
 
     private func row(_ r: ConfigKeys.Row) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                if r.changed {
-                    Circle().fill(Tint.waiting).frame(width: 6, height: 6)
-                }
+        GridRow {
+            HStack(spacing: 5) {
+                Circle().fill(r.changed ? Tint.waiting : .clear).frame(width: 6, height: 6)
                 Text(r.key.name).font(.callout.monospaced().weight(.medium))
-                Spacer(minLength: 12)
-                Text(r.value).font(r.automatic ? .callout : .callout.monospaced().weight(r.changed ? .semibold : .regular))
-                    .foregroundStyle(r.changed ? Tint.waiting : r.automatic ? .secondary : .primary)
-                    .multilineTextAlignment(.trailing)
-                    .textSelection(.enabled)
             }
-            Text(r.key.meaning).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if r.changed {
-                Text("Default: \(r.key.defaultText)").font(.caption).foregroundStyle(.secondary)
-            }
+            .fixedSize()
+            Text(r.value)
+                .font(r.automatic ? .callout : .callout.monospaced().weight(r.changed ? .semibold : .regular))
+                .foregroundStyle(r.changed ? Tint.waiting : r.automatic ? .secondary : .primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: 180, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(r.key.defaultText)
+                .font(ConfigKeys.isJSON(r.key.defaultText) ? .caption.monospaced() : .caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 120, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            meaning(r.key.meaning)
         }
+        .padding(.vertical, 6)
+    }
+
+    private func meaning(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

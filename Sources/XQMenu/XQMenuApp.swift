@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let i = args.firstIndex(of: "--render-settings"), i + 1 < args.count {
             let url = URL(fileURLWithPath: args[i + 1])
             Task { @MainActor in
-                Self.write(SettingsView(rendering: true).frame(width: 560), to: url, dark: dark)
+                Self.write(SettingsView(rendering: true).frame(width: 860), to: url, dark: dark)
                 exit(0)
             }
         }
