@@ -381,6 +381,14 @@ import Testing
         _ = Scheduler.idleSims(&s2, sims: four, procs: procs, config: c, now: t0)
         #expect(Scheduler.idleSims(&s2, sims: four, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA", "BBB", "EEE"],
                 "the xcodebuild on CCC still counts")
+
+        // A script in watch counts the same way, run through its interpreter as well
+        c.watch = ["xcodebuild", "uitest.sh"]
+        let script = ProcTable([Proc(pid: 14, ppid: 1, args: "/bin/zsh scripts/uitest.sh FFF", elapsed: 3600)], taken: t0)
+        var s3 = State()
+        s3.simReturned = ["FFF": t0.addingTimeInterval(-60)]
+        _ = Scheduler.idleSims(&s3, sims: [sims[5]], procs: script, config: c, now: t0)
+        #expect(s3.simIdleSince.isEmpty, "a watched script that names FFF keeps it booted, whenever it started")
     }
 
     /// Store.update notes when a simulator is given back, whatever gave it back: a lease removed, or a job that named it ending

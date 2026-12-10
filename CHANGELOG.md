@@ -10,8 +10,8 @@ All notable changes to this project are listed here. The format follows
   simulator's UDID in its arguments kept it booted whenever it started, so a helper that stays for each simulator,
   such as `idb_companion --udid <UDID>` (left by idb and tools built on it), kept every simulator it had touched
   booted for good. Like an app inside, such a process now counts only if it started after the simulator was last
-  given back, or if xq never lent the simulator. A process named in `watch` (an `xcodebuild` outside xq) still
-  counts whenever it started.
+  given back, or if xq never lent the simulator. A process named in `watch` (an `xcodebuild` outside xq, or a script
+  such as `uitest.sh`) still counts whenever it started.
 
 ### Added
 - `idleShutdownIgnoresIdb` in the config (default `true`): idle shutdown ignores every `idb_companion`, whenever it

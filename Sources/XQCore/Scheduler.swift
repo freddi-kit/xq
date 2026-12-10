@@ -334,7 +334,7 @@ public enum Scheduler {
             let new = { (started: Date) in returned.map { started > $0.addingTimeInterval(5) } ?? true }
             let user = users[sim.udid, default: []].contains { p in
                 if config.idleShutdownIgnoresIdb, p.command == "idb_companion" { return false }
-                return config.watch.contains(p.command) || new(procs.started(p))
+                return p.names.contains(where: config.watch.contains) || new(procs.started(p))
             }
             let busy = held.contains(sim.udid) || user || apps[sim.udid].map(new) == true
                 || config.keepBooted.contains { $0.caseInsensitiveCompare(sim.udid) == .orderedSame }

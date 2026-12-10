@@ -329,15 +329,14 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   - nobody holds it, and no job (waiting or running) asked for it;
   - no process has its UDID on the command line (for example `xcodebuild -destination id=<UDID>`,
     `xcrun simctl io <UDID> recordVideo` or `idb_companion --udid <UDID>`);
-  - no app you installed is running inside it, so people who use simulators without xq are not interrupted.
+  - no app you installed is running inside it, so people who use simulators without xq are not interrupted;
+  - it is not listed in `keepBooted`.
 
   What was already running when the simulator was last given back (a lease ended, or the job that borrowed it ended)
   was left by whoever held it, and does not count: an app left open, or a helper such as `idb_companion` that stays
   for each simulator. What started after that, or while xq never lent the simulator, does. A process named in `watch`
-  (an `xcodebuild` outside xq) counts whenever it started. An `idb_companion` never counts, whenever it started, unless
-  `idleShutdownIgnoresIdb` is `false`.
-
-  - it is not listed in `keepBooted`.
+  (an `xcodebuild` outside xq, or a script such as `uitest.sh`) counts whenever it started. An `idb_companion` never
+  counts, whenever it started, unless `idleShutdownIgnoresIdb` is `false`.
 
   `xq status` and the menu show the time left before each one is shut down.
 
