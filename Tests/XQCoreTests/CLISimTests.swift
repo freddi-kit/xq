@@ -1,0 +1,355 @@
+import Foundation
+import Testing
+@testable import XQCore
+
+/// xq sim: list, take, give, idle and tidy, run as a person or a script runs them (fake simulators, scratch home)
+@Suite(.serialized) struct CLISimTests {
+    static let phone = "AAAA1111-0000-0000-0000-000000000001"
+    static let oldPhone = "AAAA2222-0000-0000-0000-000000000002"
+    static let pad = "BBBB1111-0000-0000-0000-000000000003"
+
+    @Test func listShowsEachSimulatorWithWhatHoldsIt() throws {
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "neverUse": ["\#(Self.oldPhone)"], "keepBooted": ["\#(Self.pad)"]}"#)
+        defer { cli.remove() }
+        // xq sim alone lists them
+        let list = try cli.run(["sim"])
+        #expect(list.status == 0)
+        #expect(list.out.contains("iPhone 17e (iOS 27.0) AAAA1111  shut down, free"))
+        #expect(list.out.contains("iPhone 17e (iOS 26.2) AAAA2222  shut down, never lent"))
+        #expect(list.out.contains("iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111  booted, kept booted, free"))
+
+        let id = try cli.lendElsewhere("AAAA1111", label: "MyApp")
+        let waiter = try cli.background(["sim", "take", "AAAA1111", "--label", "Widgets"])
+        defer { waiter.stop() }
+        try cli.eventually("the wait is listed") { try cli.run(["sim", "list"]).out.contains("waiting: #") }
+        let line = try #require(try cli.run(["sim", "list"]).out.split(separator: "\n").first { $0.contains("AAAA1111") })
+        #expect(line.contains("lent to #\(id) MyApp (ends in"))
+        #expect(line.contains("waiting: #\(id + 1) Widgets"))
+    }
+
+    @Test func takePrintsTheUDIDAndGiveReturnsItByNumber() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        // The first characters of a UDID; the label says where it was taken; --no-boot leaves it shut down
+        let take = try cli.run(["sim", "take", "AAAA2222", "--no-boot", "--no-wait"], cwd: try cli.folder("Sketchbook"))
+        #expect(take.status == 0, "\(take.err)")
+        #expect(take.out == Self.oldPhone + "\n")
+        #expect(take.err.contains("by hand in Sketchbook: borrowed iPhone 17e (iOS 26.2) for 60 min. Return it with: xq sim give"))
+        #expect(!take.err.contains("booting"))
+        #expect(!cli.booted(Self.oldPhone))
+        let id = try #require(CLI.loanNumber(take.err))
+
+        // --minutes sets how long; a shut-down one is booted
+        let pad = try cli.run(["sim", "take", "iPhone 17e", "-l", "Widgets", "--minutes", "5", "--no-wait"])
+        #expect(pad.status == 0, "\(pad.err)")
+        #expect(pad.err.contains("booting iPhone 17e"))
+        #expect(pad.err.contains("Widgets: borrowed iPhone 17e (iOS 27.0) for 5 min"))
+        #expect(cli.booted(Self.phone))
+        let until = try #require(cli.state().leases.first { $0.udid == Self.phone }?.until)
+        #expect(abs(until.timeIntervalSinceNow - 300) < 60)
+
+        let give = try cli.run(["sim", "give", "\(id)"])
+        #expect(give.status == 0, "\(give.err)")
+        #expect(give.err.contains("returned iPhone 17e (#\(id) by hand in Sketchbook)"))
+        // By name: the one still lent
+        let byName = try cli.run(["sim", "give", "iPhone 17e"])
+        #expect(byName.status == 0, "\(byName.err)")
+        #expect(byName.err.contains("returned iPhone 17e (#\(id + 1) Widgets)"))
+        #expect(cli.state().leases.isEmpty)
+    }
+
+    @Test func takeRefusesWhatItCannotLend() throws {
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "neverUse": ["\#(Self.pad)"]}"#)
+        defer { cli.remove() }
+        let unknown = try cli.run(["sim", "take", "iPhone 1", "--no-wait"])
+        #expect(unknown.status == 2)
+        #expect(unknown.err.contains("no such simulator: iPhone 1 (see xq sim list)"))
+
+        let minutes = try cli.run(["sim", "take", "iPhone 17e", "--minutes", "0"])
+        #expect(minutes.status == 64)
+        #expect(minutes.err.contains("--minutes must be more than 0"))
+        let owner = try cli.run(["sim", "take", "iPhone 17e", "--owner", "1"])
+        #expect(owner.status == 64)
+        #expect(owner.err.contains("--owner must be a process id"))
+
+        // An owner that has already exited
+        let gone = Process()
+        gone.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try gone.run()
+        gone.waitUntilExit()
+        let dead = try cli.run(["sim", "take", "iPhone 17e", "--owner", "\(gone.processIdentifier)"])
+        #expect(dead.status == 1)
+        #expect(dead.err.contains("no process \(gone.processIdentifier) to keep the simulator for"))
+
+        let never = try cli.run(["sim", "take", "BBBB1111", "--no-wait"])
+        #expect(never.status == 1)
+        #expect(never.err.contains("iPad Pro 11-inch (M5) (BBBB1111) is never lent (neverUse in the config)"))
+
+        // Lent to someone else: --no-wait fails at once and leaves no wait behind
+        _ = try cli.lendElsewhere("iPhone 17e", label: "MyApp")
+        let busy = try cli.run(["sim", "take", "iPhone 17e", "-l", "Widgets", "--no-wait"])
+        #expect(busy.status == 1)
+        #expect(busy.err.contains("iPhone 17e cannot be lent now: lent to #1 MyApp"))
+        #expect(cli.state().simWaits.isEmpty)
+        #expect(cli.state().withdrawn.contains(2))
+        #expect(busy.out.isEmpty)
+    }
+
+    @Test func waitsInTheSimulatorsLineUntilItIsGivenBack() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let id = try cli.lendElsewhere("iPhone 17e", label: "MyApp")
+        let second = try cli.background(["sim", "take", "iPhone 17e", "-l", "Widgets"])
+        defer { second.stop() }
+        try cli.eventually("the second waits") { second.err.contains("waiting for iPhone 17e (place 1 of 1): lent to #\(id) MyApp") }
+        // From another shell, so that the second's loan (this test's) is not its own
+        let third = try cli.launch("/bin/sh", ["-c", CLI.ownShell(#""$XQ" sim take "iPhone 17e" -l Sketchbook --no-boot"#)])
+        defer { third.stop() }
+        try cli.eventually("the third waits behind it") { third.err.contains("waiting for iPhone 17e (place 2 of 2)") }
+
+        #expect(try cli.run(["sim", "give", "\(id)"]).status == 0)
+        #expect(second.finish() == 0, "\(second.err)")
+        #expect(second.out == Self.phone + "\n")
+        #expect(second.err.contains("booting iPhone 17e"))
+        #expect(second.err.contains("Widgets: borrowed iPhone 17e (iOS 27.0) for 60 min"))
+        #expect(cli.booted(Self.phone))
+        // The third now waits for the second's loan
+        try cli.eventually("the third waits for the second's loan") { third.err.contains("lent to #\(id + 1) Widgets") }
+        #expect(third.process.isRunning)
+        #expect(try cli.run(["sim", "give", "\(id + 1)"]).status == 0)
+        #expect(third.finish() == 0, "\(third.err)")
+        #expect(third.out == Self.phone + "\n")
+    }
+
+    @Test func ctrlCGetsOutOfLine() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        _ = try cli.lendElsewhere("iPhone 17e", label: "MyApp")
+        let waiter = try cli.background(["sim", "take", "iPhone 17e", "-l", "Widgets"])
+        defer { waiter.stop() }
+        try cli.eventually("it waits") { waiter.err.contains("waiting for iPhone 17e") }
+        waiter.signal(SIGINT)
+        #expect(waiter.finish() == 128 + SIGINT)
+        #expect(waiter.err.contains("withdrew #2"))
+        #expect(waiter.out.isEmpty)
+        #expect(cli.state().simWaits.isEmpty)
+        #expect(cli.state().withdrawn.contains(2))
+    }
+
+    @Test func giveWithdrawsAWaitByNumber() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        _ = try cli.lendElsewhere("iPhone 17e", label: "MyApp")
+        let waiter = try cli.background(["sim", "take", "iPhone 17e", "-l", "Widgets"])
+        defer { waiter.stop() }
+        try cli.eventually("it waits") { waiter.err.contains("waiting for iPhone 17e") }
+        let give = try cli.run(["sim", "give", "#2"])
+        #expect(give.status == 0, "\(give.err)")
+        #expect(give.err.contains("withdrew #2 Widgets (waiting for iPhone 17e)"))
+        // The waiter is told (SIGTERM), or finds the wait withdrawn
+        #expect(waiter.finish() == 143)
+        #expect(waiter.out.isEmpty)
+        // The loan stays
+        #expect(cli.state().leases.map(\.label) == ["MyApp"])
+    }
+
+    @Test func giveRefusesWhatIsNotYours() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let none = try cli.run(["sim", "give", "iPhone 17e"])
+        #expect(none.status == 1)
+        #expect(none.err.contains("iPhone 17e is not borrowed or waited for (see xq sim list)"))
+
+        // Kept for another process that runs (not this shell, not above it)
+        let other = Process()
+        other.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        other.arguments = ["30"]
+        try other.run()
+        defer { other.terminate() }
+        _ = try cli.lendElsewhere("AAAA1111", label: "Widgets", owner: other.processIdentifier)
+        let refused = try cli.run(["sim", "give", "AAAA1111"])
+        #expect(refused.status == 1)
+        #expect(refused.err.contains("iPhone 17e is lent to #1 Widgets, not to you (use --force to give it back anyway)"))
+        #expect(cli.state().leases.count == 1)
+
+        // A wait of another shell's xq sim take
+        let waiter = try cli.background(["sim", "take", "AAAA1111", "-l", "Sketchbook"])
+        defer { waiter.stop() }
+        try cli.eventually("it waits") { waiter.err.contains("waiting for iPhone 17e") }
+        let notMine = try cli.shell(#""$XQ" sim give 2"#)
+        #expect(notMine.status == 1)
+        #expect(notMine.err.contains("#2 is Sketchbook, waiting for iPhone 17e, not to you (use --force to give it back anyway)"))
+        let forcedWait = try cli.shell(#""$XQ" sim give 2 --force"#)
+        #expect(forcedWait.status == 0, "\(forcedWait.err)")
+        #expect(forcedWait.err.contains("withdrew #2 Sketchbook"))
+        #expect(waiter.finish() == 143)
+
+        let forced = try cli.run(["sim", "give", "AAAA1111", "--force"])
+        #expect(forced.status == 0, "\(forced.err)")
+        #expect(forced.err.contains("returned iPhone 17e (#1 Widgets)"))
+        #expect(cli.state().leases.isEmpty)
+    }
+
+    @Test func giveRefusesAJobsSimulatorWithoutForce() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let job = try cli.background(["run", "--sim", "iPhone 17e", "--no-boot", "-l", "MyApp tests", "--", "/bin/sleep", "30"])
+        defer { job.stop() }
+        try cli.eventually("the job has it") { cli.state().leases.contains { $0.jobId != nil } }
+        let refused = try cli.run(["sim", "give", "iPhone 17e"])
+        #expect(refused.status == 1)
+        #expect(refused.err.contains("iPhone 17e is borrowed by the job #1 MyApp tests; it is returned when the job ends (use --force to give it back anyway)"))
+        let forced = try cli.run(["sim", "give", "iPhone 17e", "--force"])
+        #expect(forced.status == 0, "\(forced.err)")
+        #expect(forced.err.contains("returned iPhone 17e (#1 MyApp tests)"))
+        #expect(cli.state().leases.isEmpty)
+    }
+
+    @Test func idleShutsDownSimulatorsUnusedForLong() throws {
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#)
+        defer { cli.remove() }
+        // Unused from now on: it says how long is left
+        let first = try cli.run(["sim", "idle"])
+        #expect(first.status == 0)
+        #expect(!first.err.contains("shut down:"))
+        #expect(first.out.contains("iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111  booted, free, shutdown in"))
+        #expect(cli.booted(Self.pad))
+
+        try cli.edit { $0.simIdleSince[Self.pad] = Date().addingTimeInterval(-120) }
+        let second = try cli.run(["sim", "idle"])
+        #expect(second.status == 0)
+        #expect(second.err.contains("shut down: iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111"))
+        #expect(second.out.isEmpty)
+        #expect(!cli.booted(Self.pad))
+        // The lease that held it while it shut down is gone
+        #expect(cli.state().leases.isEmpty)
+    }
+
+    @Test func idleLeavesThemAloneWhenTurnedOff() throws {
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 0}"#)
+        defer { cli.remove() }
+        try cli.edit { $0.simIdleSince[Self.pad] = Date().addingTimeInterval(-3600) }
+        let idle = try cli.run(["sim", "idle"])
+        #expect(idle.status == 0)
+        #expect(idle.out == "iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111  booted, free\n")
+        #expect(cli.booted(Self.pad))
+    }
+
+    @Test func tidyListsThenShutsDownWhatNobodyBorrowed() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        #expect(try cli.run(["sim", "take", "AAAA1111", "-l", "MyApp", "--no-wait"]).status == 0)
+        #expect(cli.booted(Self.phone))
+
+        let dry = try cli.run(["sim", "tidy"])
+        #expect(dry.status == 0)
+        #expect(dry.err.contains("would shut down: iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111"))
+        #expect(!dry.err.contains("AAAA1111"))
+        #expect(dry.err.contains("listed only. To shut them down: xq sim tidy --yes"))
+        #expect(cli.booted(Self.pad))
+
+        let yes = try cli.run(["sim", "tidy", "--yes"])
+        #expect(yes.status == 0)
+        #expect(yes.err.contains("shut down: iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111"))
+        #expect(!yes.err.contains("listed only"))
+        #expect(!cli.booted(Self.pad))
+        #expect(cli.booted(Self.phone))
+
+        let again = try cli.run(["sim", "tidy", "--yes"])
+        #expect(again.err.contains("no simulator to shut down"))
+    }
+
+    @Test func tidyKeepsKeepBootedAndWaitsForJobs() throws {
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "keepBooted": ["\#(Self.pad)"]}"#)
+        defer { cli.remove() }
+        let kept = try cli.run(["sim", "tidy", "--yes"])
+        #expect(kept.status == 0)
+        #expect(kept.err.contains("no simulator to shut down"))
+        #expect(cli.booted(Self.pad))
+
+        let job = try cli.background(["run", "--no-auto-sim", "--", "/bin/sleep", "30"])
+        defer { job.stop() }
+        try cli.eventually("the job runs") { !cli.state().running.isEmpty }
+        let busy = try cli.run(["sim", "tidy", "--yes"])
+        #expect(busy.status == 1)
+        #expect(busy.err.contains("jobs are running or waiting, so nothing is shut down (see xq status)"))
+    }
+
+    @Test func insideAJobItsSimulatorIsUsedAsItIs() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        // In the job's command: its own simulator at once, and another one kept while the job runs
+        let script = #"""
+            "$XQ" sim take AAAA1111 --no-wait || exit 9
+            "$XQ" sim take AAAA2222 --no-boot --no-wait || exit 8
+            "$XQ" sim list
+            """#
+        let run = try cli.run(["run", "--sim", "AAAA1111", "--no-boot", "-l", "MyApp tests", "--", "/bin/sh", "-c", script],
+                              env: ["XQ": cli.xq])
+        #expect(run.status == 0, "\(run.err)")
+        #expect(run.err.contains("#1 MyApp tests: note simHeld: iPhone 17e is already borrowed by #1 MyApp tests, so it is used as it is"))
+        let lines = run.out.split(separator: "\n").map(String.init)
+        #expect(lines.first == Self.phone)
+        #expect(lines.contains(Self.oldPhone))
+        #expect(lines.contains { $0.hasPrefix("iPhone 17e (iOS 26.2) AAAA2222") && $0.contains("lent to #2 by hand in") })
+        // Kept for the job's xq run, which has exited: it is returned
+        let after = try cli.run(["sim", "list"])
+        #expect(after.out.contains("iPhone 17e (iOS 26.2) AAAA2222  shut down, free"))
+        #expect(cli.state().leases.isEmpty)
+    }
+
+    @Test func aLoanOfThisShellIsUsedAsItIs() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let r = try cli.shell(#"""
+            "$XQ" sim take AAAA1111 -l Widgets --owner $$ --no-boot --no-wait || exit 9
+            "$XQ" sim take AAAA1111 --no-wait
+            """#)
+        #expect(r.status == 0, "\(r.err)")
+        #expect(r.out == Self.phone + "\n" + Self.phone + "\n")
+        #expect(r.err.contains("#1 Widgets: note simHeld: iPhone 17e is already yours, so it is used as it is (it is returned with this loan)"))
+        // Kept for the script, which has exited
+        try cli.eventually("the loan ends with its owner") { try cli.run(["sim", "list"]).out.contains("AAAA1111  shut down, free") }
+    }
+
+    @Test func aWaitThatLostItsPlaceGetsInLineAgain() throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let id = try cli.lendElsewhere("iPhone 17e", label: "MyApp")
+        let waiter = try cli.background(["sim", "take", "iPhone 17e", "-l", "Widgets", "--no-boot"])
+        defer { waiter.stop() }
+        try cli.eventually("it waits") { waiter.err.contains("waiting for iPhone 17e") }
+        // An older xq rewrites the state without the wait (and without marking it withdrawn)
+        try cli.edit { $0.simWaits.removeAll() }
+        try cli.eventually("it gets in line again") {
+            waiter.err.contains("#2 lost its place in the line for iPhone 17e (an older xq rewrote the state); waiting again as #3")
+        }
+        try cli.eventually("it waits again") { cli.state().simWaits.map(\.id) == [3] }
+        #expect(try cli.run(["sim", "give", "\(id)"]).status == 0)
+        #expect(waiter.finish() == 0, "\(waiter.err)")
+        #expect(waiter.err.contains("Return it with: xq sim give 3"))
+    }
+
+    @Test func anAgentsTurnAboveThisShellIsNamed() throws {
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "slots": 2}"#)
+        defer { cli.remove() }
+        // An agent's turn (the MCP tool take) held by this test's process, with the iPhone
+        try cli.edit { s in
+            var take = Job(id: s.nextId, label: "agent work", cwd: cli.home.path, argv: [], wrapperPid: getpid(), sims: [Self.phone])
+            take.phase = .running
+            take.started = Date()
+            take.agentTake = true
+            s.nextId += 1
+            s.jobs.append(take)
+            s.leases.append(Lease(udid: Self.phone, name: "iPhone 17e", label: take.label, jobId: take.id, id: take.id))
+        }
+        let outside = try cli.run(["sim", "take", "iPhone 17e", "--no-wait"])
+        #expect(outside.status == 1)
+        #expect(outside.err.contains("#1 agent work is an agent's turn held above this shell, and it has iPhone 17e; this waits for it. "
+                                     + "If that turn is yours, use it as it is: XQ_JOB_ID=1 xq sim take \"iPhone 17e\" prints it at once"))
+        let inside = try cli.run(["sim", "take", "iPhone 17e", "--no-wait"], env: ["XQ_JOB_ID": "1"])
+        #expect(inside.status == 0, "\(inside.err)")
+        #expect(inside.out == Self.phone + "\n")
+        #expect(inside.err.contains("#1 agent work: note simHeld: iPhone 17e is already borrowed by #1 agent work, so it is used as it is"))
+    }
+}
