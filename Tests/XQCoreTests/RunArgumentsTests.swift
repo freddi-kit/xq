@@ -37,14 +37,9 @@ import Testing
         env["XQ_CONFIG"] = nil
         env["XQ_JOB_ID"] = nil
         process.environment = env
-        let out = Pipe.unshared(), err = Pipe.unshared()
-        process.standardOutput = out
-        process.standardError = err
-        try process.run()
-        let o = out.fileHandleForReading.readDataToEndOfFile()
-        let e = err.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return Result(status: process.terminationStatus, out: String(decoding: o, as: UTF8.self), err: String(decoding: e, as: UTF8.self))
+        let r = try Capture.run(process)
+        #expect(r.finished, "xq \(args.joined(separator: " ")) finishes")
+        return Result(status: r.status, out: r.out, err: r.err)
     }
 
     @Test func helpAndMistakesQueueNothing() throws {

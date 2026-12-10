@@ -66,29 +66,10 @@ struct CLI {
         p.arguments = args
         p.environment = environment(extra)
         p.currentDirectoryURL = cwd ?? home
-        let out = Pipe.unshared(), err = Pipe.unshared()
-        p.standardOutput = out
-        p.standardError = err
         p.standardInput = FileHandle.nullDevice
-        try p.run()
-        // Read while it runs, so that a full pipe never blocks it
-        let outData = Box(), errData = Box()
-        let group = DispatchGroup()
-        for (pipe, box) in [(out, outData), (err, errData)] {
-            group.enter()
-            DispatchQueue.global().async {
-                box.data = pipe.fileHandleForReading.readDataToEndOfFile()
-                group.leave()
-            }
-        }
-        if group.wait(timeout: .now() + seconds) == .timedOut {
-            p.terminate()
-            let why = p.isRunning ? "it still runs" : "it exited, but something still holds its output open"
-            Issue.record("xq \(args.joined(separator: " ")) did not finish within \(seconds) s (\(why))")
-        }
-        p.waitUntilExit()
-        return Result(status: p.terminationStatus, out: String(decoding: outData.data, as: UTF8.self),
-                      err: String(decoding: errData.data, as: UTF8.self))
+        let r = try Capture.run(p, seconds: seconds)
+        if !r.finished { Issue.record("xq \(args.joined(separator: " ")) did not finish within \(seconds) s") }
+        return Result(status: r.status, out: r.out, err: r.err)
     }
 
     /// Starts xq without waiting (a job that runs for a while, or a waiter). Stop it with terminate()
@@ -116,14 +97,46 @@ struct CLI {
         Issue.record("timed out waiting for: \(what)")
     }
 
-    final class Box: @unchecked Sendable { var data = Data() }
+}
+
+/// Runs a child with its output in files, and waits for it to exit. Reading a pipe to its end does not work here:
+/// on CI (macOS 26) the end never came while a long-lived child of another test, started at the same moment, held a
+/// copy of the write end, even with the pipe close-on-exec
+enum Capture {
+    struct Output {
+        var status: Int32
+        var out: String
+        var err: String
+        /// false: it ran past the time limit and was stopped
+        var finished: Bool
+    }
+
+    static func run(_ p: Process, seconds: Double = 60) throws -> Output {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("xq-output-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let outURL = dir.appendingPathComponent("out"), errURL = dir.appendingPathComponent("err")
+        fm.createFile(atPath: outURL.path, contents: nil)
+        fm.createFile(atPath: errURL.path, contents: nil)
+        p.standardOutput = try FileHandle(forWritingTo: outURL)
+        p.standardError = try FileHandle(forWritingTo: errURL)
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
+        try p.run()
+        let finished = exited.wait(timeout: .now() + seconds) == .success
+        if !finished { p.terminate() }
+        p.waitUntilExit()
+        return Output(status: p.terminationStatus,
+                      out: String(decoding: (try? Data(contentsOf: outURL)) ?? Data(), as: UTF8.self),
+                      err: String(decoding: (try? Data(contentsOf: errURL)) ?? Data(), as: UTF8.self),
+                      finished: finished)
+    }
 }
 
 extension Pipe {
-    /// A pipe that no other child process inherits. Tests run in parallel, and on some macOS versions a child gets
-    /// every open descriptor of the test process: a long-lived child of another test would hold the write end, and
-    /// the reader here would wait for an end of file that never comes. The child it is given to still gets its end
-    /// (as its standard input or output)
+    /// A pipe that other child processes do not inherit (close-on-exec), for the MCP tests that talk to `xq mcp`.
+    /// The child it is given to still gets its end. To wait for a child's output, use Capture, not a pipe
     static func unshared() -> Pipe {
         let pipe = Pipe()
         for h in [pipe.fileHandleForReading, pipe.fileHandleForWriting] { _ = fcntl(h.fileDescriptor, F_SETFD, FD_CLOEXEC) }

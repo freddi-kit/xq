@@ -30,12 +30,8 @@ enum QueueFixture {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/bin/sh")
             p.arguments = ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"]
-            let out = Pipe.unshared()
-            p.standardOutput = out
-            try p.run()
-            let data = out.fileHandleForReading.readDataToEndOfFile()
-            p.waitUntilExit()
-            pid = try #require(Int32(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)))
+            let r = try Capture.run(p, seconds: 30)
+            pid = try #require(Int32(r.out.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
 
         func stop() { kill(pid, SIGTERM) }
