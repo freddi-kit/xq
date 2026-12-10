@@ -202,13 +202,7 @@ public enum Scheduler {
         // Custom policy: the script decides anything beyond slots
         if let p = policy { return p.allow ? nil : .policy(p.reason) }
         let occupied = running.count + foreignRoots.count
-        if Policy.byAgent(config) {
-            let timeout = config.agentTimeoutSeconds
-            let waited = now.timeIntervalSince(job.agentWaitSince ?? now)
-            if timeout <= 0 { return .awaitingAgent(job.id, nil) }
-            if waited < timeout { return .awaitingAgent(job.id, Int((timeout - waited).rounded(.up))) }
-            // No decision in time: the built-in rule (cores) decides
-        }
+        if let b = agentBlocker(job.id, since: job.agentWaitSince, config: config, now: now) { return b }
         let machine = resources()
         let top = Planner.capacity(config: config, resources: machine, history: s.history).slots
         if occupied >= top { return .full(running, foreign, top) }
@@ -220,6 +214,61 @@ public enum Scheduler {
         let builds = Planner.buildsOnly(config) ? buildCores(state: s, procs: procs, foreignRoots: foreignRoots) : 0
         if let why = Planner.shortage(e, config: config, resources: machine, ownCores: own, buildCores: builds) { return .resources(why) }
         return nil
+    }
+
+    /// Under the agent policy: waiting for an agent or a person to admit number id (since: when it first waited).
+    /// nil under another policy, or once agentTimeoutSeconds have passed: then the built-in rule (cores) decides
+    static func agentBlocker(_ id: Int, since: Date?, config: Config, now: Date) -> Blocker? {
+        guard Policy.byAgent(config) else { return nil }
+        let timeout = config.agentTimeoutSeconds
+        let waited = now.timeIntervalSince(since ?? now)
+        if timeout <= 0 { return .awaitingAgent(id, nil) }
+        if waited < timeout { return .awaitingAgent(id, Int((timeout - waited).rounded(.up))) }
+        return nil
+    }
+
+    /// Whether wait w boots its simulator once lent: it was not asked not to (xq sim take --no-boot), and the
+    /// simulator is shut down
+    public static func boots(_ w: SimWait, sims: [Sim]) -> Bool {
+        w.boots && sims.first { $0.udid == w.udid }?.booted == false
+    }
+
+    /// Why wait w may not boot its simulator yet (nil means it may). Booting one takes room, as one more job does:
+    /// while fewer than slots are busy it always may, and beyond slots the policy decides (a script, an agent's
+    /// admit, or the built-in rule with a simulator's estimate, Planner.boot). Lending a booted simulator, or one
+    /// that is not to be booted, needs no room, and an admit skips this check. The ramp-up pause also counts the
+    /// last simulator booted for a loan, whose load does not show yet
+    public static func bootBlocker(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
+                                   resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
+                                   now: Date = Date()) -> Blocker? {
+        guard boots(w, sims: sims), !w.admitted else { return nil }
+        let running = s.running
+        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
+        let foreignRoots = procs.roots(of: foreign)
+        if running.count + foreignRoots.count < max(1, config.slots) { return nil }
+        if let p = policy { return p.allow ? nil : .policy(p.reason) }
+        if let b = agentBlocker(w.id, since: w.agentWaitSince, config: config, now: now) { return b }
+        let machine = resources()
+        let youngest = (running.compactMap { $0.started.map { now.timeIntervalSince($0) } } + foreignRoots.map { Double($0.elapsed) }
+            + s.leases.filter(\.boot).map { now.timeIntervalSince($0.since) }).min()
+        if let y = youngest, y < config.rampSeconds { return .ramp(Int((config.rampSeconds - y).rounded(.up))) }
+        let own = config.discountOwnJobs ? ownCores(state: s, procs: procs) : 0
+        let builds = Planner.buildsOnly(config) ? buildCores(state: s, procs: procs, foreignRoots: foreignRoots) : 0
+        if let why = Planner.shortage(Planner.boot, config: config, resources: machine, ownCores: own, buildCores: builds) {
+            return .resources(why)
+        }
+        return nil
+    }
+
+    /// What the built-in rule alone says about booting wait w's simulator, without its admit: ctx.builtin of a policy
+    /// script asked about it. Under the agent policy, the cores rule
+    public static func builtinBootRule(for w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
+                                       resources r: Resources, now: Date = Date()) -> Blocker? {
+        var c = config
+        if Policy.byAgent(c) { c.policy = nil }
+        var plain = w
+        plain.decision = nil
+        return bootBlocker(plain, state: s, procs: procs, config: c, sims: sims, resources: { r }, now: now)
     }
 
     /// What the built-in rule alone says about a job (nil job: an ordinary job to come): cores or sims, with the

@@ -214,7 +214,8 @@ struct AdmitCommand: ParsableCommand {
         discussion: """
             It still waits for its turn in the queue, for a job with the same DerivedData and for --solo. It is \
             refused while one of the job's simulators is lent to someone else. It replaces a hold. Under the agent policy, every job beyond slots waits for this \
-            (or for the MCP tool admit). Undo it with xq release.
+            (or for the MCP tool admit). Undo it with xq release. The number of a wait to borrow a simulator (xq sim \
+            take) lets it boot the simulator without the room check.
             """)
 
     @Argument(help: "Job number (see xq status).")
@@ -224,6 +225,16 @@ struct AdmitCommand: ParsableCommand {
     var reason: String?
 
     func run() throws {
+        if Store.readState().simWaits.contains(where: { $0.id == job.id }) {
+            do {
+                let w = try Control.admitSim(job.id, reason: reason, by: "xq admit")
+                let p = Lending.place(of: w, in: Store.readState())
+                say("admitted #\(w.id) \(w.label): it boots \(w.name) without the room check when its turn comes (place \(p.place) of \(p.of))")
+            } catch {
+                fail("\(error)", code: 1)
+            }
+            return
+        }
         steer({ try Control.admit(job.id, reason: reason, by: "xq admit") }) {
             "admitted #\($0.id) \($0.label): it starts when its turn comes, without the room check"
         }

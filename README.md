@@ -325,7 +325,7 @@ The agent then has these tools:
 | `guide` | How to work through xq (the same as `xq guide`) |
 | `take`, `give` | Hold a turn without a command, for building, testing and running through Xcode (Xcode's MCP tools), and give it back |
 | `front`, `cancel` | Move a waiting job to the front, or stop a job (`SIGTERM`, like `xq cancel`; a turn is taken back without a signal) |
-| `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators, by number like `take` and `give`. `sim_take` waits up to `wait` seconds in the simulator's line and keeps the place between calls |
+| `sim_list`, `sim_take`, `sim_give` | List, borrow and return simulators, by number like `take` and `give`. `sim_take` waits up to `wait` seconds in the simulator's line and keeps the place between calls. Booting a shut-down one beyond `slots` asks the policy, like one more job (see [Booting a simulator for a loan](docs/policies.md#booting-a-simulator-for-a-loan)) |
 | `policy_list`, `policy_use`, `config_list`, `config_use` | See and switch the policy and the config file, for everyone |
 
 An agent that builds or tests through Xcode's MCP tools (`BuildProject`, `RunAllTests`, `RunProject` and the like)

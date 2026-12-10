@@ -201,6 +201,12 @@ final class MenuModel {
         refresh()
     }
 
+    /// Let a wait for a simulator boot it without the room check (the same as xq admit)
+    func admitSim(_ w: SimWait) {
+        _ = try? Control.admitSim(w.id, reason: nil, by: "menu")
+        refresh()
+    }
+
     /// Return a simulator, or withdraw a wait for one: the same as xq sim give --force (logged as "(menu)")
     func giveSim(_ key: String) {
         _ = try? Control.giveSim(key, force: true, mine: { _ in true }, mineWait: { _ in true }, by: "menu")
@@ -530,13 +536,23 @@ struct MenuContent: View {
                             simButtons("shutdown \(s.udid)", ask: "Shut down", confirm: "Shut down now") { model.shutDownSim(s) }
                         }
                     }
-                    // Who waits for it, in order
+                    // Who waits for it, in order, and why (booting it may wait for room, which Admit skips)
                     ForEach(Lending.line(for: s.udid, in: snap.state), id: \.id) { w in
-                        HStack(spacing: 6) {
+                        HStack(alignment: .top, spacing: 6) {
                             Text("#\(w.id)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(Tint.waiting)
-                            Text(w.label).font(.caption).fixedSize(horizontal: false, vertical: true)
-                            Text("waiting").font(.caption).foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 6) {
+                                    Text(w.label).font(.caption).fixedSize(horizontal: false, vertical: true)
+                                    Text(w.admitted ? "admitted" : "waiting").font(.caption).foregroundStyle(.secondary)
+                                }
+                                if let why = snap.simWaitText(w) {
+                                    Text(why).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                             Spacer(minLength: 6)
+                            if snap.simWaitNeedsRoom(w), model.confirmingSim != "#\(w.id)" {
+                                Button("Admit") { model.admitSim(w) }.buttonStyle(PillButtonStyle(tint: Tint.ok))
+                            }
                             simButtons("#\(w.id)", ask: "Cancel", confirm: "Cancel now") { model.giveSim("#\(w.id)") }
                         }
                         .padding(.leading, 16)

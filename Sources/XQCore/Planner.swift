@@ -6,14 +6,17 @@ public struct Estimate: Equatable, Sendable {
     public var gb: Double
     /// Where it came from (given, 3 records of the same job, machine size, etc.)
     public var source: String
+    /// What it is an estimate of, as messages say it: "job", or "simulator" for booting one (Planner.boot)
+    public var per = "job"
 
-    public init(cores: Double, gb: Double, source: String) {
+    public init(cores: Double, gb: Double, source: String, per: String = "job") {
         self.cores = cores
         self.gb = gb
         self.source = source
+        self.per = per
     }
 
-    public var text: String { String(format: "%.1f cores, %.1f GB per job (%@)", cores, gb, source) }
+    public var text: String { String(format: "%.1f cores, %.1f GB per %@ (%@)", cores, gb, per, source) }
 }
 
 /// Decides how many jobs run at once.
@@ -29,6 +32,10 @@ public enum Planner {
     public static func fallback(_ r: Resources) -> Estimate {
         Estimate(cores: max(1, Double(r.cores) / 2), gb: max(1, r.totalGB / 8), source: "no records: from machine size")
     }
+
+    /// Estimate for booting a simulator for a loan (xq sim take, the MCP tool sim_take): its start-up load, and the
+    /// memory it keeps once booted
+    public static let boot = Estimate(cores: 1, gb: 2, source: "booting it for a loan", per: "simulator")
 
     /// From past records (same label, then same project, then all)
     public static func learned(label: String?, project: String?, history: [Done], resources r: Resources) -> Estimate {
@@ -127,7 +134,7 @@ public enum Planner {
     static func memoryShortage(_ e: Estimate, config c: Config, resources r: Resources) -> String? {
         let keep = reserve(c, r).gb
         if r.availableGB - e.gb < keep {
-            return String(format: "not enough free memory (%.1f GB free − %.1f GB per job < reserve %.1f GB)", r.availableGB, e.gb, keep)
+            return String(format: "not enough free memory (%.1f GB free − %.1f GB per %@ < reserve %.1f GB)", r.availableGB, e.gb, e.per, keep)
         }
         return nil
     }

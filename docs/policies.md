@@ -14,6 +14,9 @@ Some rules always hold, whatever the policy says:
 
 An admitted job skips the policy. See [Admit and hold](#admit-and-hold).
 
+The same question is asked before a simulator that is shut down is booted for a loan (`xq sim take`, the MCP tool
+`sim_take`): see [Booting a simulator for a loan](#booting-a-simulator-for-a-loan).
+
 ## Choosing a policy
 
 ```sh
@@ -115,7 +118,7 @@ lists the scripts in `~/.xq/policies/` and the bundled ones, but not the scripts
 | `machine.memoryPressure` | 1 normal, 2 warning, 4 critical |
 | `usage.buildCores` | Cores used by builds and simulators: xq jobs, watched programs outside xq, processes inside booted simulators, and the simulator itself. Other apps are not counted |
 | `usage.ownCores` | Cores used by jobs running inside xq |
-| `job` | The job asking to start: `id`, `label`, `project`, `sims`, `cores`, `gb`. `null` in `xq status` when nothing is waiting |
+| `job` | The job asking to start: `id`, `kind` (`"job"`), `label`, `project`, `sims`, `cores`, `gb`. `null` in `xq status` when nothing is waiting. For a simulator to boot for a loan, `kind` is `"simulator"`, with `id`, `label`, `simulator` (its name), `sims` (its UDID), `cores` and `gb` (see [Booting a simulator for a loan](#booting-a-simulator-for-a-loan)) |
 | `estimate` | Expected size of one job: `cores`, `gb`, `source`, learned from past runs of the same label or project |
 | `reserveGB` | Memory to leave free for everything else |
 | `running` | Running jobs: `id`, `label`, `project`, `sims`, `seconds` |
@@ -156,10 +159,41 @@ time left, for example `, or the built-in rule decides in 1 min`.
 { "policy": "agent", "agentTimeoutSeconds": 120 }
 ```
 
+A simulator to boot for a loan waits for an admit in the same way, beyond `slots`: see the next section.
+
+## Booting a simulator for a loan
+
+Borrowing a simulator without a job (`xq sim take`, the MCP tool `sim_take`) does not take a slot, and lending one
+that is already booted needs no room. Booting one that is shut down does: it costs about a core while it starts and
+a couple of GB while it runs. So once the simulator is free and its turn has come, booting it is let in like one
+more job:
+
+- while fewer than `slots` jobs (and watched programs outside xq) are running, it boots at once;
+- beyond `slots`, the policy decides:
+  - `cores` and `sims` use the same checks as for a job (thermal state, free CPU, free memory, memory pressure),
+    with a simulator's estimate of 1 core and 2 GB instead of a job's, and the ramp-up pause, which also counts
+    the last simulator booted for a loan;
+  - `agent` waits for an admit, and `agentTimeoutSeconds` counts from when the wait first asked for one;
+  - a script is asked with `ctx.job.kind` set to `"simulator"`. It may return nothing to leave it to the built-in
+    rule, as for a job.
+
+`xq sim take --no-boot` never boots the simulator, so it skips this check. A job that borrows simulators
+(`xq run --sim`, `xq take --sim`, `simulators` in the MCP tool `take`) gets the room check as a job, so its
+simulators boot without another one.
+
+While it waits, `xq sim take` prints
+`#13 by hand in MyApp: waiting for iPhone 17e (place 1 of 1): booting it waits for room: waiting for an agent to admit it (xq admit 13, or the MCP tool admit)`,
+`sim_take` answers with the same reason (its `blocker.kind` is the room reason's kind, such as `awaitingAgent` or
+`resources`), and `xq status`, `sim_list` and the menu bar show it under the simulator. An admit lets it boot
+without the check: `xq admit 13`, the MCP tool `admit` with `job: 13`, or the menu bar's **Admit** next to the wait.
+As for a job, the admit is refused while the simulator is lent or someone waits for it first.
+
 ## Admit and hold
 
 An admit or a hold is a decision about one waiting job. It works under every policy, not only `agent`, and is kept
-in the queue's state until the job starts or leaves the queue.
+in the queue's state until the job starts or leaves the queue. A wait to borrow a simulator can be admitted too, so
+that it boots the simulator without the room check (see
+[Booting a simulator for a loan](#booting-a-simulator-for-a-loan)); it cannot be held or released.
 
 | | What it does | Command | MCP tool |
 |---|---|---|---|

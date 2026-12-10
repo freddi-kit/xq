@@ -5,7 +5,24 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Booting a simulator for a loan asks the policy.** `xq sim take` and the MCP tool `sim_take` lent a free
+  simulator and booted it without looking at the machine. Lending a booted one still needs no room, but booting a
+  shut-down one is now let in like one more job: while fewer than `slots` jobs run it boots at once, and beyond
+  `slots` the policy decides. `cores` and `sims` check the machine with a simulator's estimate (1 core, 2 GB) and
+  wait for the last job, or the last simulator booted for a loan, to ramp up; `agent` waits for an admit (with
+  `agentTimeoutSeconds`); a script is asked with `ctx.job.kind` set to `"simulator"` (a job's is `"job"`).
+  `xq sim take --no-boot` skips the check. The wait says why, for example
+  `booting it waits for room: waiting for an agent to admit it (xq admit 13, or the MCP tool admit)`, and
+  `sim_take` gives the reason's kind in `blocker.kind`.
+
 ### Added
+- `xq admit`, the MCP tool `admit` and the menu bar admit a wait to borrow a simulator by its number, so that it
+  boots the simulator without the room check. As for a job, the admit is refused while the simulator is lent or
+  someone waits for it first.
+- The menu bar shows why each wait for a simulator waits, under the simulator, with an **Admit** button when it
+  waits only for room to boot it. `xq status`, `xq sim list` and the MCP tools `status` and `sim_list` show the
+  reason too (`blocker` and `admitted` for each entry in `waiting`).
 - **Coverage in CI.** CI builds and tests with `--enable-code-coverage`, then `scripts/coverage.py --min 93` prints
   the line coverage per target and per file (`Sources/XQCore` and `Sources/xq`) into the job summary, and fails when
   the total is below 93 %. New tests run the built `xq` in a scratch `XQ_HOME` with fake simulators; line coverage

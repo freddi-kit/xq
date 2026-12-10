@@ -189,7 +189,7 @@ public enum Policy {
                 "ownCores": Scheduler.ownCores(state: s, procs: procs),
             ],
             "job": job.map { j -> Any in
-                ["id": j.id, "label": j.label, "project": j.project, "sims": j.sims,
+                ["id": j.id, "kind": "job", "label": j.label, "project": j.project, "sims": j.sims,
                  "cores": j.userCores.map { $0 as Any } ?? nul, "gb": j.userGB.map { $0 as Any } ?? nul] as [String: Any]
             } ?? nul,
             "estimate": ["cores": e.cores, "gb": e.gb, "source": e.source],
@@ -202,5 +202,17 @@ public enum Policy {
             "builtin": ["allow": builtin == nil, "reason": builtin?.text ?? "", "maxSlots": cap.slots, "maxSlotsWhy": cap.why] as [String: Any],
             "config": rawConfig(),
         ]
+    }
+
+    /// The ctx passed to the script about booting a simulator for wait w (xq sim take, the MCP tool sim_take): job
+    /// is the wait, with kind "simulator", and estimate is a simulator's (Planner.boot)
+    public static func context(boot w: SimWait, state s: State, procs: ProcTable, config c: Config, resources r: Resources,
+                               builtin: Scheduler.Blocker?, now: Date = Date()) -> [String: Any] {
+        var ctx = context(job: nil, state: s, procs: procs, config: c, resources: r, builtin: builtin, now: now)
+        let e = Planner.boot
+        ctx["job"] = ["id": w.id, "kind": "simulator", "label": w.label, "simulator": w.name, "sims": [w.udid],
+                      "cores": e.cores, "gb": e.gb] as [String: Any]
+        ctx["estimate"] = ["cores": e.cores, "gb": e.gb, "source": e.source] as [String: Any]
+        return ctx
     }
 }

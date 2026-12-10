@@ -99,7 +99,9 @@ public enum XQMCP {
             and xq still never overlaps jobs that write the same DerivedData, never lends a simulator twice, and \
             keeps --solo jobs alone. Refused while one of the job's simulators is lent to someone else (admit it \
             once the simulator is free). Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
-            to start. Undo with release.
+            to start. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
+            sim take): it may then boot the simulator without the room check, which under the agent policy it needs \
+            to boot one beyond `slots`.
             """,
              inputSchema: schema(["job": job, "reason": ["type": "string", "description": "Why (shown in xq status)."]],
                                  required: ["job"]), annotations: steering),
@@ -198,7 +200,16 @@ public enum XQMCP {
         case "history":
             return history(Store.readState(), count: max(1, a.int("count") ?? 20))
         case "admit":
-            let job = try Control.admit(try a.job(), reason: a.string("reason"), by: by)
+            let id = try a.job()
+            if Store.readState().simWaits.contains(where: { $0.id == id }) {
+                let w = try Control.admitSim(id, reason: a.string("reason"), by: by)
+                let p = Lending.place(of: w, in: Store.readState())
+                return Answer(text: "admitted #\(w.id) \(w.label): it boots \(w.name) without the room check when its turn "
+                                  + "comes (place \(p.place) of \(p.of) for it).",
+                              json: ["simWait": ["id": w.id, "label": w.label, "name": w.name, "udid": w.udid],
+                                     "position": p.place])
+            }
+            let job = try Control.admit(id, reason: a.string("reason"), by: by)
             return steered(job, "admitted #\(job.id) \(job.label). It starts when its turn in the queue comes, without the room check "
                            + "(it still waits for the same DerivedData and --solo).")
         case "hold":
@@ -465,7 +476,16 @@ public enum XQMCP {
         }
         let waits = Lending.line(for: s.udid, in: snap.state)
         if !waits.isEmpty {
-            o["waiting"] = waits.map { ["id": $0.id, "label": $0.label, "since": iso($0.since)] as [String: Any] }
+            o["waiting"] = waits.map { w -> [String: Any] in
+                var o: [String: Any] = ["id": w.id, "label": w.label, "since": iso(w.since)]
+                switch snap.simWaitSteps[w.id] {
+                case .room(let b)?: o["blocker"] = ["kind": b.kind, "text": b.text]
+                case .waiting(let why)?: o["blocker"] = ["kind": "simulator", "text": why]
+                default: break
+                }
+                if w.admitted { o["admitted"] = true }
+                return o
+            }
         }
         return o
     }
