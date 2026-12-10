@@ -345,31 +345,41 @@ struct TopAnchor: NSViewRepresentable {
 
 struct MenuContent: View {
     @Bindable var model: MenuModel
+    /// Heights of the sections, the header and the footer, measured as they are laid out (see scrolling)
+    @SwiftUI.State private var sectionsHeight: CGFloat = 0
+    @SwiftUI.State private var headerHeight: CGFloat = 0
+    @SwiftUI.State private var footerHeight: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let snap = model.snap {
                 Header(snap: snap)
-                VStack(alignment: .leading, spacing: 14) {
-                    MachinePanel(snap: snap)
-                    choosers
-                    jobs(snap)
-                    sims(snap)
-                    recent(snap)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+                scrolling {
+                    VStack(alignment: .leading, spacing: 14) {
+                        MachinePanel(snap: snap)
+                        choosers
+                        jobs(snap)
+                        sims(snap)
+                        recent(snap)
+                    }
+                    .padding(14)
                 }
-                .padding(14)
             } else {
                 Text("Loading").foregroundStyle(.secondary).padding(14)
             }
-            Divider()
-            HStack {
-                Text("Same as `xq status`").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Settings") { SettingsWindow.show() }.buttonStyle(PillButtonStyle())
-                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(PillButtonStyle())
+            VStack(spacing: 0) {
+                Divider()
+                HStack {
+                    Text("Same as `xq status`").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Settings") { SettingsWindow.show() }.buttonStyle(PillButtonStyle())
+                    Button("Quit") { NSApp.terminate(nil) }.buttonStyle(PillButtonStyle())
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .frame(width: 400)
         // Not when rendering to an image: an AppKit view cannot be drawn there
@@ -377,6 +387,27 @@ struct MenuContent: View {
         // Pinned to the top while the window is taller than the contents (until TopAnchor fits the window)
         .frame(maxHeight: .infinity, alignment: .top)
         .onAppear { model.appeared() }
+    }
+
+    /// The sections scroll once the menu would be taller than the screen: the header and the footer stay in view.
+    /// As tall as the sections otherwise (TopAnchor fits the window to it). Drawn whole when rendering to an image
+    @ViewBuilder
+    private func scrolling<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        if model.rendering {
+            content()
+        } else {
+            ScrollView(.vertical) {
+                content().onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sectionsHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: min(sectionsHeight, roomForSections))
+        }
+    }
+
+    /// The height left for the sections on the screen below the menu bar, with a small gap at the bottom
+    private var roomForSections: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(160, screen - headerHeight - footerHeight - 12)
     }
 
     // MARK: Policy and config
