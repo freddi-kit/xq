@@ -10,8 +10,10 @@ xq keeps three kinds of files apart:
 | Your own settings | `~/.xq/` | every project on your Mac |
 | State | `~/Library/Application Support/xq/` | every xq process on your Mac |
 
-The policies that come with xq are installed to `$PREFIX/share/xq/policies` (`~/.local/share/xq/policies` by
-default). When you run xq from a checkout (`.build/debug/xq`), the package's `policies/` folder is used instead.
+The policies that come with xq are installed next to its `bin` folder, in `share/xq/policies`: Homebrew's
+`share/xq/policies` (`/opt/homebrew/share/xq/policies` with the default prefix), or `$PREFIX/share/xq/policies`
+(`~/.local/share/xq/policies` by default) with `./install.sh`. When you run xq from a checkout (`.build/debug/xq`),
+the package's `policies/` folder is used instead.
 
 Set `XQ_HOME` to a folder to keep both your settings and the state there, for example to experiment without
 touching the real queue. Project `.xq/` folders still apply.

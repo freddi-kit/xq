@@ -42,6 +42,16 @@ public final class InstalledCheck: @unchecked Sendable {
         path: (Bundle.main.executableURL?.resolvingSymlinksInPath().path) ?? CommandLine.arguments[0],
         version: XQVersion.current)
 
+    /// The file installed now in place of the running one: the same path, or for a Homebrew keg
+    /// (<prefix>/Cellar/xq/<version>/bin/xq) the file <prefix>/opt/xq/bin/xq points to, since brew upgrade installs into
+    /// a new keg and keeps or removes the old one
+    static func installed(for path: String) -> String {
+        let parts = path.components(separatedBy: "/Cellar/xq/")
+        guard parts.count == 2, let slash = parts[1].firstIndex(of: "/") else { return path }
+        let opt = parts[0] + "/opt/xq" + parts[1][slash...]
+        return URL(fileURLWithPath: opt).resolvingSymlinksInPath().path
+    }
+
     static func identity(of path: String) -> Identity? {
         guard let a = try? FileManager.default.attributesOfItem(atPath: path),
               let inode = (a[.systemFileNumber] as? NSNumber)?.uint64Value,
@@ -57,10 +67,11 @@ public final class InstalledCheck: @unchecked Sendable {
     /// The installed version when the file was replaced since this process started (or "a newer build" when it
     /// cannot be read), nil while it is the same file
     public func replacedBy() async -> String? {
-        guard let identity, let now = Self.identity(of: path), now != identity else { return nil }
+        let live = Self.installed(for: path)
+        guard let identity, let now = Self.identity(of: live), now != identity else { return nil }
         let cached: String?? = lock.withLock { seen.flatMap { $0.0 == now ? .some($0.1) : nil } }
         if let cached { return cached ?? "a newer build" }
-        let v = await probe(path)
+        let v = await probe(live)
         lock.withLock { seen = (now, v) }
         return v ?? "a newer build"
     }
@@ -68,7 +79,7 @@ public final class InstalledCheck: @unchecked Sendable {
     /// A note for every answer of a process whose executable was replaced, nil while it is current
     public func note() async -> String? {
         guard let installed = await replacedBy() else { return nil }
-        let at = Self.identity(of: path)?.modified.formatted(date: .omitted, time: .shortened) ?? "?"
+        let at = Self.identity(of: Self.installed(for: path))?.modified.formatted(date: .omitted, time: .shortened) ?? "?"
         return """
             Note: this xq MCP server is version \(version), started \(started.formatted(date: .omitted, time: .shortened)), \
             but xq was reinstalled at \(at) (now \(installed)). Its answers may follow old rules. Restart the MCP server \

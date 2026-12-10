@@ -28,6 +28,38 @@ import Testing
         #expect(await probes.count == 1)
     }
 
+    /// brew upgrade installs into a new keg and points <prefix>/opt/xq at it; the old keg may stay or be removed
+    @Test func noticesAHomebrewUpgrade() async throws {
+        let fm = FileManager.default
+        let prefix = fm.temporaryDirectory.appendingPathComponent("xq-brew-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: prefix) }
+        func keg(_ v: String) throws -> URL {
+            let bin = prefix.appendingPathComponent("Cellar/xq/\(v)/bin")
+            try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+            try Data("xq \(v)".utf8).write(to: bin.appendingPathComponent("xq"))
+            return prefix.appendingPathComponent("Cellar/xq/\(v)")
+        }
+        let opt = prefix.appendingPathComponent("opt/xq")
+        try fm.createDirectory(at: opt.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let old = try keg("1.0.0")
+        try fm.createSymbolicLink(atPath: opt.path, withDestinationPath: "../Cellar/xq/1.0.0")
+        let running = old.appendingPathComponent("bin/xq").path
+        #expect(InstalledCheck.installed(for: running).hasSuffix("/Cellar/xq/1.0.0/bin/xq"))
+        #expect(InstalledCheck.installed(for: "/Users/u/.local/bin/xq") == "/Users/u/.local/bin/xq")
+
+        let check = InstalledCheck(path: running, version: "1.0.0") { path in path.contains("1.1.0") ? "1.1.0" : "1.0.0" }
+        #expect(await check.replacedBy() == nil)
+        // The old keg stays
+        _ = try keg("1.1.0")
+        try fm.removeItem(at: opt)
+        try fm.createSymbolicLink(atPath: opt.path, withDestinationPath: "../Cellar/xq/1.1.0")
+        #expect(await check.replacedBy() == "1.1.0")
+        // or is removed (brew cleanup)
+        try fm.removeItem(at: old)
+        #expect(await check.replacedBy() == "1.1.0")
+        #expect(try #require(await check.note()).contains("now 1.1.0"))
+    }
+
     @Test func statusShowsTheVersion() async {
         let snap = await Snapshot.make(state: State(), config: Config(), procs: ProcTable([]), sims: [],
                                        resources: AdmitHoldTests.roomy, now: Date())

@@ -1,0 +1,162 @@
+name: Release
+
+# Builds the Apple silicon binaries on GitHub's standard macOS runner, which is free for public repositories, and
+# attaches them to the release, with a Homebrew bottle and the formula for the tap freddi-kit/homebrew-xq.
+# Larger runners (macos-*-large, macos-*-xlarge) are billed: do not use them here.
+# A pull request that changes this workflow or the formula, or a run by hand (workflow_dispatch), builds the same files
+# as an artifact without touching any release.
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+  HOMEBREW_NO_INSTALL_FROM_API: "1"
+
+jobs:
+  binaries:
+    runs-on: macos-26
+    timeout-minutes: 30
+    outputs:
+      name: ${{ steps.package.outputs.name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+          brew --version
+
+      - name: Read the version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(sed -n 's/.*static let current = "\(.*\)".*/\1/p' Sources/XQCore/Version.swift)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Cannot read the version from Version.swift: '$version'" >&2; exit 1; }
+          if [[ "$EVENT" == "release" && "$TAG" != "v$version" ]]; then
+            echo "The tag $TAG does not match the version $version in Version.swift" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "xq $version"
+
+      - name: Build
+        run: |
+          swift build -c release --product xq
+          swift build -c release --product xq-menu
+
+      - name: Package
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bin=$(swift build -c release --show-bin-path)
+          name="xq-$VERSION-macos-arm64"
+          mkdir -p "out" "$name/bin" "$name/share/xq"
+          cp "$bin/xq" "$bin/xq-menu" "$name/bin/"
+          cp -R policies "$name/share/xq/policies"
+          cp LICENSE README.md CHANGELOG.md "$name/"
+          for b in xq xq-menu; do
+            archs=$(lipo -archs "$name/bin/$b")
+            [[ "$archs" == "arm64" ]] || { echo "$b is built for $archs, not arm64" >&2; exit 1; }
+          done
+          got=$("$name/bin/xq" --version)
+          [[ "$got" == "$VERSION" ]] || { echo "xq --version says $got, not $VERSION" >&2; exit 1; }
+          tar -czf "out/$name.tar.gz" "$name"
+          (cd out && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
+          cat "out/$name.tar.gz.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      # The formula installs from the archive above. Brew checks for a compiler before it installs anything that is not
+      # a bottle, so a bottle is made here (this runner's Command Line Tools are current) and poured on users' Macs.
+      # The binaries target macOS 14, so the bottle is tagged arm64_sonoma, which brew also pours on later macOS.
+      - name: Make the bottle and the formula
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NAME: ${{ steps.package.outputs.name }}
+        run: |
+          root="https://github.com/freddi-kit/xq/releases/download/v$VERSION"
+          sha=$(cut -d' ' -f1 "out/$NAME.tar.gz.sha256")
+          formula() {  # url, sha256, bottle block
+            sed -e "s|@URL@|$1|" -e "s|@VERSION@|$VERSION|" -e "s|@SHA256@|$2|" packaging/homebrew/xq.rb.in \
+              | BOTTLE="$3" awk '{ if ($0 == "@BOTTLE@") print ENVIRON["BOTTLE"]; else print }'
+          }
+          brew tap-new --no-git xqbuild/local
+          tap="$(brew --repository xqbuild/local)/Formula"
+
+          # 1. Install from the archive and make the bottle
+          formula "file://$PWD/out/$NAME.tar.gz" "$sha" "" > "$tap/xq.rb"
+          brew install --build-bottle xqbuild/local/xq
+          brew test xqbuild/local/xq
+          brew bottle --json --no-rebuild --root-url="$root" xqbuild/local/xq
+          json=$(ls xq--"$VERSION".*.bottle.json)
+          cellar=$(jq -r '[.. | objects | .cellar? // empty] | first' "$json")
+          [[ "$cellar" == "any_skip_relocation" || "$cellar" == ":any_skip_relocation" ]] \
+            || { echo "The bottle needs relocation (cellar: $cellar)" >&2; exit 1; }
+          bottle="xq-$VERSION.arm64_sonoma.bottle.tar.gz"
+          mv xq--"$VERSION".*.bottle.tar.gz "out/$bottle"
+          bsha=$(shasum -a 256 "out/$bottle" | cut -d' ' -f1)
+          (cd out && shasum -a 256 "$bottle" > "$bottle.sha256")
+
+          # 2. Pour that bottle from a local copy, as a user's brew would, and test it
+          brew uninstall xqbuild/local/xq
+          block=$(printf '  bottle do\n    root_url "%s"\n    sha256 cellar: :any_skip_relocation, arm64_sonoma: "%s"\n  end\n' "file://$PWD/out" "$bsha")
+          formula "file://$PWD/out/$NAME.tar.gz" "$sha" "$block" > "$tap/xq.rb"
+          brew install xqbuild/local/xq
+          poured=$(brew info --json=v2 --installed xqbuild/local/xq | jq -r '.formulae[0].installed[0].poured_from_bottle')
+          [[ "$poured" == "true" ]] || { echo "brew did not pour the bottle" >&2; exit 1; }
+          brew test xqbuild/local/xq
+          "$(brew --prefix)/bin/xq" --version
+          brew uninstall xqbuild/local/xq
+
+          # 3. The formula for the tap, pointing at the release
+          block=$(printf '  bottle do\n    root_url "%s"\n    sha256 cellar: :any_skip_relocation, arm64_sonoma: "%s"\n  end\n' "$root" "$bsha")
+          formula "$root/$NAME.tar.gz" "$sha" "$block" > out/xq.rb
+          ruby -c out/xq.rb
+          cat out/xq.rb
+          ls -l out
+
+      - name: Keep as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: out/
+          if-no-files-found: error
+
+  # Only this job may write, and only for a published release: the build above runs with a read-only token
+  attach:
+    needs: binaries
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.binaries.outputs.name }}
+          path: out
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          ls -l out
+          gh release upload "$TAG" out/* --clobber --repo "$GITHUB_REPOSITORY"

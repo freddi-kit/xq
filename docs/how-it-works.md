@@ -342,10 +342,13 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
 
 ## The menu bar app
 
-`xq-menu` shows the same information as `xq status`. While the menu is open it refreshes every 2 s and lists
-simulators every 15 s. While it is closed, only the icon needs data. It then refreshes every 10 s (30 s when idle),
-skips the CPU measurement and the policy script, and lists simulators only once a minute for idle shutdown. Running
-times count up on their own, without redrawing the menu.
+`xq-menu` shows the same information as `xq status`. `brew services start freddi-kit/xq/xq` starts it now and at login
+(it runs `xq-menu` from Homebrew's `opt/xq`), and so does `./install.sh --login` from source, with a LaunchAgent.
+After an update, `brew services restart freddi-kit/xq/xq` starts the new one; `./install.sh` restarts the one it
+started on its own. While the menu is open it refreshes every 2 s and lists simulators every 15 s. While it is closed,
+only the icon needs data. It then refreshes every 10 s (30 s when idle), skips the CPU measurement and the policy
+script, and lists simulators only once a minute for idle shutdown. Running times count up on their own, without
+redrawing the menu.
 
 The header says whether one more job may start now (**Room for one more** or **Next one waits**), with the reason
 under the machine's load. Under the built-in rule, when as many jobs run as `maxSlots` (or the automatic limit)
@@ -394,6 +397,12 @@ claude mcp add xq -- xq mcp
 Like every other xq command, it has no daemon behind it. Each tool reads and changes the same `state.json` under the
 same lock, and returns quickly: slow work, such as reading the process table or booting a simulator, happens
 outside the lock. stdout carries only MCP messages. What the server does is logged in the `mcp` category.
+
+The server runs for the whole agent session, so it can outlive an update. It notices when the `xq` it was started from
+is replaced: by `./install.sh`, or by `brew upgrade freddi-kit/xq/xq`, which installs into a new folder under
+Homebrew's `Cellar`, so the server follows `<prefix>/opt/xq/bin/xq`. From then on every answer says that xq was
+updated, and asks to restart the server (in Claude Code, `/mcp` or a new session), since it may still answer with the
+old rules. The tool `status` shows the server's version.
 
 | Tool | Input | What it does |
 |---|---|---|

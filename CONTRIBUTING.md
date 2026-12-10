@@ -10,10 +10,17 @@ swift test                 # unit tests (Swift Testing)
 ./install.sh               # release build, installed into ~/.local/bin
 ```
 
+`./install.sh` refuses to run while xq is installed with Homebrew, since two copies would fight over the menu bar and
+the `PATH`. Remove that one first (`brew services stop freddi-kit/xq/xq; brew uninstall freddi-kit/xq/xq`), or try the
+debug build from `.build/debug/` with `XQ_HOME` set (below).
+
 Requirements: Xcode 26 or later (Swift 6.2), on a macOS that runs Xcode 26. The built tools run on macOS 14 or later.
 
 CI (`.github/workflows/ci.yml`) runs `swift build` and `swift test` on GitHub's standard `macos-26` runner for every
-pull request and every push to `main`.
+pull request and every push to `main`. When a release is published, `.github/workflows/release.yml` builds the Apple
+silicon binaries on the same runner and attaches `xq-<version>-macos-arm64.tar.gz` and its `.sha256` to the release.
+The tag must match `XQVersion.current` in `Sources/XQCore/Version.swift`. Run the workflow by hand to get the same
+archive as an artifact without touching a release.
 
 **Don't test against your real queue.** Other terminals and agents on your Mac use the state in
 `~/Library/Application Support/xq/` and the settings in `~/.xq/`. Point `XQ_HOME` at a scratch folder when you try
@@ -48,7 +55,7 @@ folder for that task only (like `XQ_HOME`, but without changing other tests).
 | `Sources/xq/` | The command-line tool, one file per group of subcommands (swift-argument-parser) |
 | `Sources/XQMenu/` | The SwiftUI menu bar app |
 | `Tests/XQCoreTests/` | Unit tests for XQCore |
-| `policies/` | Bundled policy scripts (installed to `$PREFIX/share/xq/policies` by `install.sh`) |
+| `policies/` | Bundled policy scripts (installed to `share/xq/policies` next to `bin`, by Homebrew or by `install.sh`) |
 | `docs/` | User documentation |
 
 ## Guidelines
