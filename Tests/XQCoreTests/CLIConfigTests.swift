@@ -258,6 +258,11 @@ import Testing
         #expect(held.status == 0, "\(held.err)")
         let cores = try cli.run(["policy", "check", "cores"], env: ["XQ_CONFIG": "one"])
         #expect(cores.out == "cores (built-in): wait: held (xq hold): after lunch (until xq admit 2 or xq release 2)\n")
+        // An admitted job starts at its next check, whatever the rule says about room
+        let admitted = try cli.run(["admit", "2"], env: ["XQ_CONFIG": "one"])
+        #expect(admitted.status == 0, "\(admitted.err)")
+        let now = try cli.run(["policy", "check", "cores"], env: ["XQ_CONFIG": "one"])
+        #expect(now.out == "cores (built-in): one more fits\n")
     }
 
     @Test func policyCheckRunsAScript() throws {
