@@ -68,6 +68,8 @@ public enum ConfigKeys {
             meaning: "Shut down a simulator after it has been unused this long (0 to never)"),
         Key(name: "idleShutdownIgnoresIdb", group: "Simulators", defaultText: "true",
             meaning: "true: an idb_companion never keeps a simulator booted"),
+        Key(name: "idleShutdownWhileWaiting", group: "Simulators", defaultText: "true",
+            meaning: "true: a simulator that only waiting jobs hold counts down too; the job boots it again when it starts"),
         Key(name: "neverUse", group: "Simulators", defaultText: "[]",
             meaning: "UDIDs that are never lent out"),
         Key(name: "keepBooted", group: "Simulators", defaultText: "[]",

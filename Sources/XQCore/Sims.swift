@@ -170,8 +170,9 @@ public enum Sims {
         }
     }
 
-    /// Shuts down unused simulators (called by the menu bar app whenever it lists simulators). Returns the ones shut down.
-    /// While shutting down, a lease labeled as such is added so anyone trying to borrow them waits.
+    /// Shuts down unused simulators (called by the menu bar app whenever it lists simulators), and those only waiting
+    /// jobs hold (Config.idleShutdownWhileWaiting). Returns the ones shut down. While shutting down, a lease labeled as
+    /// such is added so anyone trying to borrow them, and any job that uses them, waits (then boots them).
     /// procs: a fresh process table if the caller already has one
     public static func shutdownIdle(sims: [Sim], procs given: ProcTable? = nil) async -> [Sim] {
         let procs: ProcTable
@@ -183,7 +184,8 @@ public enum Sims {
             Scheduler.tidy(&s, procs: procs)
             let t = Scheduler.idleSims(&s, sims: sims, procs: procs, config: cfg)
             for sim in t {
-                s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: Date().addingTimeInterval(180), ownerPid: me))
+                s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: Date().addingTimeInterval(180), ownerPid: me,
+                                     shutdown: true))
             }
             return t
         }) ?? []
@@ -211,7 +213,8 @@ public enum Sims {
         let why: String? = try Store.update { s in
             Scheduler.tidy(&s, procs: procs)
             if let why = Scheduler.shutdownBlocker(sim.udid, state: s, config: cfg) { return why }
-            s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: Date().addingTimeInterval(180), ownerPid: me))
+            s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: Date().addingTimeInterval(180), ownerPid: me,
+                                     shutdown: true))
             return nil
         }
         if let why { throw XQError.sim("\(sim.name) is not shut down: \(why)") }

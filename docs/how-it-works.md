@@ -327,10 +327,10 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   `neverUse` are compared without case. A job or wait that still asks for it, because it was added to `neverUse`
   later, is told `this simulator is never lent (neverUse in the config)`.
 - **Booting.** Borrowing a shut-down simulator boots it and waits until it is ready (`--no-boot` skips this, and
-  `--sim all` boots none).
+  `--sim all` boots none). A job also boots a loan it uses as it is if idle shutdown shut it down while the job waited.
 - **Idle shutdown.** The menu bar app shuts down a booted simulator after `idleShutdownMinutes` (default 3) when all
   of these hold:
-  - nobody holds it, and no job (waiting or running) asked for it;
+  - nobody holds it, and no job asked for it (but see waiting jobs below);
   - no process has its UDID on the command line (for example `xcodebuild -destination id=<UDID>`,
     `xcrun simctl io <UDID> recordVideo` or `idb_companion --udid <UDID>`);
   - no app you installed is running inside it, so people who use simulators without xq are not interrupted;
@@ -342,7 +342,23 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   (an `xcodebuild` outside xq, or a script such as `uitest.sh`) counts whenever it started. An `idb_companion` never
   counts, whenever it started, unless `idleShutdownIgnoresIdb` is `false`.
 
-  `xq status` and the menu show the time left before each one is shut down.
+  With `idleShutdownWhileWaiting` (the default), a simulator that only waiting jobs hold counts down too, so it does
+  not stay booted while its job waits in the queue:
+  - one a waiting job named (`xq run --sim`, `-destination`, `xq take --sim`) that nobody has been lent yet;
+  - a loan without a job (`xq sim take`, `sim_take`) whose holder's waiting job uses it as it is (note `simHeld`).
+
+  Not when a running job names it or uses it. The waiting `xq run`, and the shell or script above it, name the UDID in
+  their arguments but do not count. For a loan, apps and helpers its holder started before the job came in were left
+  behind and do not count; anything started while the job waits, or anything else that names the simulator (a
+  `recordVideo`, a watched `xcodebuild`), keeps it booted. With `idleShutdownWhileWaiting: false`, they stay booted.
+
+  While xq shuts a simulator down it holds it with a lease labeled `xq (idle shutdown)`. A job that uses it, named or
+  as a loan, waits until that is done, then boots it again and waits for the boot to finish before its command starts.
+  `xq run`, `xq take` and the MCP tool `take` boot the loans they use as they are in the same way (`xq run --no-boot`
+  skips that too).
+
+  `xq status` and the menu show the time left before each one is shut down: `free, shutdown in 2 min`, or for a loan
+  whose job waits, `lent to #7 shots (ends in 50 min), shutdown in 2 min while its job waits`.
 
 ## The menu bar app
 
