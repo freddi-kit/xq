@@ -105,7 +105,7 @@ struct PolicyCommand: AsyncParsableCommand {
         abstract: "Choose and try the rule that decides whether one more job fits.",
         discussion: """
             Built-in policies: cores (CPU cores; the default), sims (count of jobs from memory, no CPU), and agent \
-            (an agent or a person admits each job beyond slots with the MCP tool admit or xq admit; \
+            (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots with the MCP tool admit or xq admit; \
             agentTimeoutSeconds in the config lets the cores rule decide after a while).
 
             Script policies are JavaScript files with a decide(ctx) function. A name is looked up in the project's \

@@ -99,7 +99,9 @@ public enum XQMCP {
             and xq still never overlaps jobs that write the same DerivedData, never lends a simulator twice, and \
             keeps --solo jobs alone. Refused while one of the job's simulators is lent to someone else (admit it \
             once the simulator is free). Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
-            to start. Undo with release.
+            to start. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
+            sim take): it may then boot the simulator without the room check, which under the agent policy it needs \
+            to boot one beyond `slots`.
             """,
              inputSchema: schema(["job": job, "reason": ["type": "string", "description": "Why (shown in xq status)."]],
                                  required: ["job"]), annotations: steering),
@@ -124,6 +126,16 @@ public enum XQMCP {
              inputSchema: schema(), annotations: readOnly),
         simTakeTool,
         simGiveTool,
+        Tool(name: "sim_limit", description: """
+            How many simulators may be booted at once (maxBootedSimulators): beyond it, booting one for sim_take or \
+            xq sim take waits until one shuts down. Every booted simulator counts, also those of jobs and those \
+            booted outside xq. Without `max`, it only answers the limit and how many are booted. Under the agent \
+            policy, an agent may change it for everyone on this Mac (0 for no limit), for example when the Mac is \
+            short of memory; the person sees the limit in the menu bar and xq status, and the change is logged. \
+            Under another policy, only the person changes it (the menu bar, or the config).
+            """,
+             inputSchema: schema(["max": ["type": "integer", "description": "The most simulators booted at once; 0 for no limit."]]),
+             annotations: steering),
         Tool(name: "policy_list", description: """
             The policies that can be chosen and the one in use. A policy decides whether one more job may start \
             beyond `slots`: built-in ones (cores, sims, agent) and JavaScript scripts.
@@ -198,7 +210,16 @@ public enum XQMCP {
         case "history":
             return history(Store.readState(), count: max(1, a.int("count") ?? 20))
         case "admit":
-            let job = try Control.admit(try a.job(), reason: a.string("reason"), by: by)
+            let id = try a.job()
+            if Store.readState().simWaits.contains(where: { $0.id == id }) {
+                let w = try Control.admitSim(id, reason: a.string("reason"), by: by)
+                let p = Lending.place(of: w, in: Store.readState())
+                return Answer(text: "admitted #\(w.id) \(w.label): it boots \(w.name) without the room check when its turn "
+                                  + "comes (place \(p.place) of \(p.of) for it).",
+                              json: ["simWait": ["id": w.id, "label": w.label, "name": w.name, "udid": w.udid],
+                                     "position": p.place])
+            }
+            let job = try Control.admit(id, reason: a.string("reason"), by: by)
             return steered(job, "admitted #\(job.id) \(job.label). It starts when its turn in the queue comes, without the room check "
                            + "(it still waits for the same DerivedData and --solo).")
         case "hold":
@@ -222,8 +243,27 @@ public enum XQMCP {
             return Answer(text: what + ".", json: ["job": jobJSON(job), "signal": "SIGTERM"])
         case "sim_list":
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
-            return Answer(text: snap.sims.isEmpty ? "no simulators found" : snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
-                          json: ["simulators": snap.sims.map { simJSON($0, in: snap) }])
+            let limit = snap.config.maxBootedSimulators.map { "at most \($0) simulators booted (\(snap.sims.filter(\.booted).count) now)\n" } ?? ""
+            return Answer(text: snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
+                          json: ["simulators": snap.sims.map { simJSON($0, in: snap) },
+                                 "maxBooted": snap.config.maxBootedSimulators as Any? ?? NSNull(),
+                                 "booted": snap.sims.filter(\.booted).count])
+        case "sim_limit":
+            if let n = a.int("max") {
+                guard n >= 0 else { throw ToolError("max must be 0 (no limit) or more") }
+                guard Policy.byAgent(Store.config()) else {
+                    throw ToolError("""
+                        only under the agent policy may an agent change it (the policy is \(Policy.name(Store.config()))); \
+                        ask the person to change it in the menu bar or in the config (maxBootedSimulators)
+                        """)
+                }
+                try Control.setMaxBootedSimulators(n, by: "MCP")
+            }
+            let limit = Store.config().maxBootedSimulators
+            let booted = await Sims.list().filter(\.booted).count
+            let text = (limit.map { "at most \($0) simulators booted" } ?? "no limit on booted simulators")
+                + " (\(booted) booted now, config \(Store.activeConfig.name))"
+            return Answer(text: text, json: ["max": limit as Any? ?? NSNull(), "booted": booted, "config": Store.activeConfig.name])
         case "guide":
             return Answer(text: AgentGuide.text, json: ["guide": AgentGuide.text, "version": XQVersion.current])
         case "take":
@@ -465,7 +505,16 @@ public enum XQMCP {
         }
         let waits = Lending.line(for: s.udid, in: snap.state)
         if !waits.isEmpty {
-            o["waiting"] = waits.map { ["id": $0.id, "label": $0.label, "since": iso($0.since)] as [String: Any] }
+            o["waiting"] = waits.map { w -> [String: Any] in
+                var o: [String: Any] = ["id": w.id, "label": w.label, "since": iso(w.since)]
+                switch snap.simWaitSteps[w.id] {
+                case .room(let b)?: o["blocker"] = ["kind": b.kind, "text": b.text]
+                case .waiting(let why)?: o["blocker"] = ["kind": "simulator", "text": why]
+                default: break
+                }
+                if w.admitted { o["admitted"] = true }
+                return o
+            }
         }
         return o
     }
@@ -484,7 +533,7 @@ public enum XQMCP {
         case .failed(let why): "failed: \(why) (the built-in rule decides)"
         case .builtin:
             if Policy.byAgent(config) {
-                "an agent or a person admits each job beyond slots"
+                "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots"
                     + (config.agentTimeoutSeconds > 0 ? String(format: " (the built-in rule decides after %g s)", config.agentTimeoutSeconds) : "")
             } else if Policy.isCustom(config) {
                 "not asked (the job is admitted or held), or it returned nothing (the built-in rule decides)"

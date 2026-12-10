@@ -7,24 +7,29 @@ import os
 ///
 /// The line is per simulator and apart from the queue of jobs, so borrowing a free simulator never waits for builds
 /// that wait for a slot. Between the two, who came first goes first (Scheduler.simWaitBlocker, Blocker.simWaited):
-/// jobs and waits take their numbers from one counter, so the lower number came first
+/// jobs and waits take their numbers from one counter, so the lower number came first. A wait that would boot a
+/// shut-down simulator also needs room, as a job beyond slots does (Scheduler.bootBlocker)
 public enum Lending {
     public enum Step: Equatable, Sendable {
         /// Lent now, or earlier
         case lent(Lease)
-        /// Not yet: why
+        /// Not yet: why (the simulator is not free, or someone goes first)
         case waiting(String)
+        /// The simulator is free and its turn has come, but booting it waits for room: the policy, an admit under the
+        /// agent policy, the ramp-up pause or the machine
+        case room(Scheduler.Blocker)
         /// Neither waiting nor lent any more (given up, or the lease was returned or ran out)
         case gone
     }
 
     /// Get in line for sim. waiter: the process that waits and moves it along with step (its exit drops the wait).
     /// owner: the lease's owner once lent
+    /// boots: the simulator is booted once lent (then booting it needs room)
     public static func enqueue(_ sim: Sim, label: String, minutes: Int, owner: Int32?, waiter: Int32, agent: Bool = false,
-                               taker: Int32? = nil, now: Date = Date()) throws -> SimWait {
+                               taker: Int32? = nil, boots: Bool = true, now: Date = Date()) throws -> SimWait {
         let w = try Store.update { s -> SimWait in
             let w = SimWait(id: s.nextId, udid: sim.udid, name: sim.name, label: label, waiter: waiter, owner: owner,
-                            minutes: minutes, since: now, agent: agent, taker: taker)
+                            minutes: minutes, since: now, agent: agent, taker: taker, boots: boots)
             s.nextId += 1
             s.simWaits.append(w)
             return w
@@ -33,15 +38,37 @@ public enum Lending {
         return w
     }
 
-    /// Lend wait id its simulator if it may have it now
-    public static func step(_ id: Int, procs: ProcTable, config: Config, sims: [Sim], now: Date = Date()) throws -> Step {
+    /// Why wait w cannot have its simulator now (nil means it can): .waiting or .room. policy: what a script said about
+    /// booting it (Lending.look asks before taking the lock)
+    public static func blocker(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
+                               resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
+                               now: Date = Date()) -> Step? {
+        if let why = Scheduler.simWaitBlocker(w, state: s, procs: procs, config: config, sims: sims, resources: resources) {
+            return .waiting(why)
+        }
+        return Scheduler.bootBlocker(w, state: s, procs: procs, config: config, sims: sims, resources: resources,
+                                     policy: policy, now: now).map(Step.room)
+    }
+
+    /// Lend wait id its simulator if it may have it now. policy: what a script said about booting it
+    public static func step(_ id: Int, procs: ProcTable, config: Config, sims: [Sim],
+                            resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
+                            now: Date = Date()) throws -> Step {
         let (step, new) = try Store.update { s -> (Step, Bool) in
             Scheduler.tidy(&s, procs: procs, now: now)
             if let l = s.leases.first(where: { $0.id == id }) { return (.lent(l), false) }
             guard let w = s.simWaits.first(where: { $0.id == id }) else { return (.gone, false) }
-            if let why = Scheduler.simWaitBlocker(w, state: s, procs: procs, config: config, sims: sims) { return (.waiting(why), false) }
+            if let b = blocker(w, state: s, procs: procs, config: config, sims: sims, resources: resources, policy: policy, now: now) {
+                // The first time it waits for an agent, remember when, so that agentTimeoutSeconds counts from then
+                if case .room(.awaitingAgent) = b, let i = s.simWaits.firstIndex(where: { $0.id == id }),
+                   s.simWaits[i].agentWaitSince == nil {
+                    s.simWaits[i].agentWaitSince = now
+                }
+                return (b, false)
+            }
             let l = Lease(udid: w.udid, name: w.name, label: w.label, until: now.addingTimeInterval(Double(w.minutes) * 60),
-                          since: now, ownerPid: w.owner, id: w.id, agent: w.agent, taker: w.taker)
+                          since: now, ownerPid: w.owner, id: w.id, agent: w.agent, taker: w.taker,
+                          boot: Scheduler.boots(w, sims: sims))
             s.simWaits.removeAll { $0.id == id }
             s.leases.append(l)
             return (.lent(l), true)
@@ -50,10 +77,40 @@ public enum Lending {
             Log.sims.notice("""
                 lent \(l.name, privacy: .public) (\(l.udid, privacy: .public)) to #\(id, privacy: .public) \
                 \(l.label, privacy: .public) for \(Int(((l.until ?? now).timeIntervalSince(now) / 60).rounded()), privacy: .public) min\
-                \(l.ownerPid.map { ", owner pid \($0)" } ?? "", privacy: .public)
+                \(l.ownerPid.map { ", owner pid \($0)" } ?? "", privacy: .public)\
+                \(l.boot ? ", to boot it with policy \(Policy.name(config))" : "", privacy: .public)
                 """)
         }
         return step
+    }
+
+    /// One look at wait id with fresh facts: the process table, the machine, the config and whether its simulator is
+    /// booted. A policy script is asked about booting it before taking the lock, so a slow one never blocks anyone
+    /// else. Returns why the script failed too, if it did (the built-in rule decides then)
+    public static func look(_ id: Int) async throws -> (step: Step, policyError: String?) {
+        async let measuring = Resources.measured()
+        async let listing = Sims.list()
+        let procs = await ProcTable.current()
+        let machine = await measuring
+        let sims = await listing
+        let config = Store.config()
+        var decision: Policy.Decision?
+        var policyError: String?
+        if Policy.isCustom(config) {
+            let pre = Store.readState()
+            if let w = pre.simWaits.first(where: { $0.id == id }), !w.admitted, Scheduler.boots(w, sims: sims),
+               Scheduler.simWaitBlocker(w, state: pre, procs: procs, config: config, sims: sims, resources: { machine }) == nil {
+                let builtin = Scheduler.builtinBootRule(for: w, state: pre, procs: procs, config: config, sims: sims, resources: machine)
+                let ctx = Policy.context(boot: w, state: pre, procs: procs, config: config, resources: machine, builtin: builtin)
+                switch await Policy.decide(config: config, context: ctx) {
+                case .decided(let d): decision = d
+                case .failed(let why): policyError = why
+                case .builtin: break
+                }
+            }
+        }
+        let step = try step(id, procs: procs, config: config, sims: sims, resources: { machine }, policy: decision)
+        return (step, policyError)
     }
 
     /// Give up number id: drop the wait, or, if it was lent in the meantime, the loan it became (whoever gave it up

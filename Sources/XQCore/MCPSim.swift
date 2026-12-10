@@ -102,7 +102,7 @@ extension XQMCP {
         let already = myLeases.contains { $0.id == id }
         let deadline = Date().addingTimeInterval(Double(wait))
         while true {
-            let step = try Lending.step(id, procs: await ProcTable.current(), config: Store.config(), sims: sims)
+            let step = try await Lending.look(id).step
             switch step {
             case .lent(let l):
                 let sim = await Sims.list().first { $0.udid == l.udid }
@@ -120,7 +120,7 @@ extension XQMCP {
                 return Answer(text: text, json: json)
             case .gone:
                 throw ToolError("#\(id) is neither waiting nor lent any more (returned, timed out or given up); call sim_take without job to borrow it again")
-            case .waiting(let why):
+            case .waiting, .room:
                 if Date() < deadline {
                     try? await Task.sleep(for: .seconds(2))
                     continue
@@ -128,13 +128,22 @@ extension XQMCP {
                 let now = Store.readState()
                 guard let w = now.simWaits.first(where: { $0.id == id }) else { continue }
                 let p = Lending.place(of: w, in: now)
+                // Waiting for room to boot it: the same blocker kinds as a job's (an agent may admit it)
+                let (kind, why): (String, String) = switch step {
+                case .room(let b): (b.kind, "booting it waits for room: \(b.text)")
+                case .waiting(let why): ("simulator", why)
+                default: ("simulator", "")
+                }
+                let admit = if case .room(.awaitingAgent) = step {
+                    " If you were asked to manage it, admit it with admit (job: \(id))."
+                } else { "" }
                 let text = "#\(id) \(w.label) waits for \(w.name) (place \(p.place) of \(p.of)): \(why). Your place is kept "
                     + "and it is lent to you as soon as it is free; call sim_take with job: \(id) to keep waiting, or "
-                    + "sim_give with job: \(id) to withdraw."
+                    + "sim_give with job: \(id) to withdraw." + admit
                 let job: [String: Any] = ["id": id, "label": w.label, "phase": "waiting"]
                 return Answer(text: text, json: ["taken": false, "job": job, "position": p.place,
                                                  "simulators": [["name": w.name, "udid": w.udid]],
-                                                 "blocker": ["kind": "simulator", "text": why]])
+                                                 "blocker": ["kind": kind, "text": why]])
             }
         }
     }
@@ -172,18 +181,14 @@ extension XQMCP {
         }
     }
 
-    /// One look at the simulators this server waits for: each one that is free for it now is lent, and booted
+    /// One look at the simulators this server waits for: each one that is free for it now (with room to boot it) is
+    /// lent, and booted
     static func moveSimWaitsOnce() async {
         let me = getpid()
         let mine = Store.readState().simWaits.filter { $0.waiter == me }
-        guard !mine.isEmpty else { return }
-        let sims = await Sims.list()
-        let procs = await ProcTable.current()
         for w in mine {
-            guard case .lent(let l)? = try? Lending.step(w.id, procs: procs, config: Store.config(), sims: sims) else { continue }
-            if sims.first(where: { $0.udid == l.udid })?.booted == false {
-                await Sims.boot(l.udid, xcode: try? await Xcodes.resolve())
-            }
+            guard case .lent(let l)? = try? await Lending.look(w.id).step else { continue }
+            if l.boot { await Sims.boot(l.udid, xcode: try? await Xcodes.resolve()) }
         }
     }
 }

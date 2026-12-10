@@ -221,9 +221,12 @@ public struct Lease: Codable, Equatable, Sendable {
     /// The shell that ran xq sim take (its parent). A loan without an owner is still that shell's: a job started
     /// under it uses the simulator as it is instead of waiting for the loan
     public var taker: Int32?
+    /// Lent to boot a simulator that was shut down: until rampSeconds have passed, the next boot waits to see its load
+    /// (Scheduler.bootBlocker)
+    public var boot = false
 
     public init(udid: String, name: String, label: String, jobId: Int? = nil, until: Date? = nil, since: Date = Date(),
-                ownerPid: Int32? = nil, id: Int? = nil, agent: Bool = false, taker: Int32? = nil) {
+                ownerPid: Int32? = nil, id: Int? = nil, agent: Bool = false, taker: Int32? = nil, boot: Bool = false) {
         self.udid = udid
         self.name = name
         self.label = label
@@ -234,6 +237,7 @@ public struct Lease: Codable, Equatable, Sendable {
         self.id = id
         self.agent = agent
         self.taker = taker
+        self.boot = boot
     }
 
     /// Who has it, as people see it: "#13 label" for one borrowed with a number, the label otherwise (a job's lease
@@ -252,12 +256,14 @@ public struct Lease: Codable, Equatable, Sendable {
         id = try c.decodeIfPresent(Int.self, forKey: .id)
         agent = try c.decodeIfPresent(Bool.self, forKey: .agent) ?? false
         taker = try c.decodeIfPresent(Int32.self, forKey: .taker)
+        boot = try c.decodeIfPresent(Bool.self, forKey: .boot) ?? false
     }
 }
 
 /// Someone waiting to borrow a simulator (xq sim take, the MCP tool sim_take). Each simulator has its own line,
 /// apart from the queue of jobs: waits for it are served in the order they came, and a job that needs it and came
-/// earlier goes first. Once lent, the wait becomes a Lease with the same number
+/// earlier goes first. A wait that would boot a shut-down simulator needs room as a job beyond slots does
+/// (Scheduler.bootBlocker). Once lent, the wait becomes a Lease with the same number
 public struct SimWait: Codable, Equatable, Sendable {
     /// A number from the same counter as jobs
     public var id: Int
@@ -274,9 +280,15 @@ public struct SimWait: Codable, Equatable, Sendable {
     public var agent = false
     /// The lease's taker once lent (the shell that ran xq sim take)
     public var taker: Int32?
+    /// The simulator is booted once lent (not with xq sim take --no-boot)
+    public var boots = true
+    /// An admit lets it boot the simulator without the room check (xq admit, the MCP tool admit, the menu)
+    public var decision: Job.Decision?
+    /// Under the agent policy: when it first waited for an agent to admit the boot (agentTimeoutSeconds counts from here)
+    public var agentWaitSince: Date?
 
     public init(id: Int, udid: String, name: String, label: String, waiter: Int32, owner: Int32?, minutes: Int,
-                since: Date = Date(), agent: Bool = false, taker: Int32? = nil) {
+                since: Date = Date(), agent: Bool = false, taker: Int32? = nil, boots: Bool = true) {
         self.id = id
         self.udid = udid
         self.name = name
@@ -287,6 +299,27 @@ public struct SimWait: Codable, Equatable, Sendable {
         self.since = since
         self.agent = agent
         self.taker = taker
+        self.boots = boots
+    }
+
+    /// Admitted: it may boot the simulator without the room check
+    public var admitted: Bool { decision?.kind == .admit }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        udid = try c.decode(String.self, forKey: .udid)
+        name = try c.decode(String.self, forKey: .name)
+        label = try c.decode(String.self, forKey: .label)
+        waiter = try c.decode(Int32.self, forKey: .waiter)
+        owner = try c.decodeIfPresent(Int32.self, forKey: .owner)
+        minutes = try c.decode(Int.self, forKey: .minutes)
+        since = try c.decode(Date.self, forKey: .since)
+        agent = try c.decodeIfPresent(Bool.self, forKey: .agent) ?? false
+        taker = try c.decodeIfPresent(Int32.self, forKey: .taker)
+        boots = try c.decodeIfPresent(Bool.self, forKey: .boots) ?? true
+        decision = try c.decodeIfPresent(Job.Decision.self, forKey: .decision)
+        agentWaitSince = try c.decodeIfPresent(Date.self, forKey: .agentWaitSince)
     }
 }
 
@@ -404,6 +437,9 @@ public struct Config: Codable, Equatable, Sendable {
     public var neverUse: [String] = []
     /// Simulators never shut down (UDIDs), not even by sim tidy
     public var keepBooted: [String] = []
+    /// At most this many simulators booted at once: beyond it, booting one for a loan (xq sim take, the MCP tool
+    /// sim_take) waits. Every booted simulator counts, also those of jobs and those booted outside xq. nil: no limit
+    public var maxBootedSimulators: Int?
     /// Lease length for xq sim take (minutes)
     public var leaseMinutes = 60
     /// Shut down a simulator after it has been unused for this many minutes (checked by the menu bar app; 0 disables).
@@ -453,6 +489,7 @@ public struct Config: Codable, Equatable, Sendable {
         watch = try c.decodeIfPresent([String].self, forKey: .watch) ?? d.watch
         neverUse = try c.decodeIfPresent([String].self, forKey: .neverUse) ?? d.neverUse
         keepBooted = try c.decodeIfPresent([String].self, forKey: .keepBooted) ?? d.keepBooted
+        maxBootedSimulators = try c.decodeIfPresent(Int.self, forKey: .maxBootedSimulators).flatMap { $0 > 0 ? $0 : nil }
         leaseMinutes = try c.decodeIfPresent(Int.self, forKey: .leaseMinutes) ?? d.leaseMinutes
         idleShutdownMinutes = try c.decodeIfPresent(Int.self, forKey: .idleShutdownMinutes) ?? d.idleShutdownMinutes
         idleShutdownIgnoresIdb = try c.decodeIfPresent(Bool.self, forKey: .idleShutdownIgnoresIdb) ?? d.idleShutdownIgnoresIdb

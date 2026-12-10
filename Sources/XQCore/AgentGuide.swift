@@ -62,7 +62,12 @@ public enum AgentGuide {
         simulator is yours until then, until your agent exits, or after its minutes. From a shell: \
         `xq sim take "<name>" --label "<what>"` waits in the same line (`--no-wait` fails instead) and prints the \
         UDID and its number; `xq sim give <number>` returns it. Only the one who borrowed a simulator gives it back. \
-        Never use a simulator that xq says is lent to someone else.
+        Never use a simulator that xq says is lent to someone else. Booting a shut-down simulator takes room, so \
+        beyond the slots the policy decides it as for one more job: under the agent policy, sim_take then answers \
+        that booting it waits for an agent to admit it, and you may admit your own wait (admit with its number) \
+        once explain or status shows the Mac has room. At most maxBootedSimulators may be booted at once (see \
+        sim_limit); under the agent policy you may change it with sim_limit, but only when asked or when the Mac \
+        is clearly short of memory, since it applies to everyone.
 
         ## Rules
 

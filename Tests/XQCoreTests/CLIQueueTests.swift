@@ -191,7 +191,7 @@ enum QueueFixture {
 
         let r = try await cli.run(["status"])
         #expect(r.status == 0)
-        #expect(r.out.contains("  policy: agent (an agent or a person admits each job beyond slots 1)"))
+        #expect(r.out.contains("  policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots 1)"))
         #expect(r.out.contains("\nRunning:\n  #2 MyApp (MyApp)  "))
         #expect(r.out.contains("\n      sleep 30\n"))
         #expect(r.out.contains("\nWaiting:\n  #3 Widgets (Widgets)  waiting "))

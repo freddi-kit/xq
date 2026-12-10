@@ -32,6 +32,31 @@ public enum Control {
         return job
     }
 
+    /// Let a wait to borrow a simulator (xq sim take, the MCP tool sim_take) boot it without the room check (the
+    /// policy, an agent's admit, ramp-up and the machine). Its line and the jobs that came first still go first, so it
+    /// is refused while the simulator is lent or someone waits for it first, as an admit of a job is
+    @discardableResult
+    public static func admitSim(_ id: Int, reason: String?, by: String) throws -> SimWait {
+        let reason = reason.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+        let w = try Store.update { s -> SimWait in
+            guard let i = s.simWaits.firstIndex(where: { $0.id == id }) else { throw XQError.usage(missing(id, in: s)) }
+            let w = s.simWaits[i]
+            if let l = s.leases.first(where: { $0.udid == w.udid }) {
+                throw XQError.sim("#\(id) \(w.label) waits for \(w.name), which is lent to \(l.holder). Admit it once the simulator is free (see xq sim list).")
+            }
+            if let first = s.simWaits.first(where: { $0.udid == w.udid && $0.id < id }) {
+                throw XQError.sim("#\(id) \(w.label) waits for \(w.name), which #\(first.id) \(first.label) waits for first. Admit it once the simulator is free (see xq sim list).")
+            }
+            s.simWaits[i].decision = Job.Decision(kind: .admit, reason: reason, by: by)
+            return s.simWaits[i]
+        }
+        Log.sims.notice("""
+            admitted #\(id, privacy: .public) \(w.label, privacy: .public), waiting for \(w.name, privacy: .public) \
+            (\(by, privacy: .public))\(reason.map { ": " + $0 } ?? "", privacy: .public)
+            """)
+        return w
+    }
+
     /// Keep a waiting job waiting with this reason until it is admitted or released. Jobs behind it wait too
     @discardableResult
     public static func hold(_ id: Int, reason: String, by: String) throws -> Job {
@@ -149,7 +174,7 @@ public enum Control {
     /// that has ended, or nothing
     public static func missing(_ id: Int, in s: State) -> String {
         if let w = s.simWaits.first(where: { $0.id == id }) {
-            return "#\(id) is \(w.label), waiting for the simulator \(w.name), not a job (withdraw it with xq sim give \(id) or sim_give)"
+            return "#\(id) is \(w.label), waiting for the simulator \(w.name), not a job (admit it with xq admit \(id) or admit, or withdraw it with xq sim give \(id) or sim_give)"
         }
         if let l = s.leases.first(where: { $0.id == id }) {
             return "#\(id) is the loan of the simulator \(l.name) to \(l.label), not a job (return it with xq sim give \(id) or sim_give)"
@@ -161,6 +186,16 @@ public enum Control {
     }
 
     // MARK: Simulators
+
+    /// Set maxBootedSimulators in the config in use (nil or 0: no limit). by: who did it, for the log
+    public static func setMaxBootedSimulators(_ n: Int?, by: String) throws {
+        let n = n.flatMap { $0 > 0 ? $0 : nil }
+        try Store.setConfigValue("maxBootedSimulators", n)
+        Log.sims.notice("""
+            maxBootedSimulators: \(n.map(String.init) ?? "no limit", privacy: .public) \
+            (\(by, privacy: .public), config \(Store.activeConfig.name, privacy: .public))
+            """)
+    }
 
     /// Leases that `key` names: a number (#13), a simulator name, a UDID, or the first characters of a UDID (at
     /// least 4, naming one simulator, as Sims.resolve takes them). A number names only that loan: a short bare number

@@ -5,7 +5,33 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Booting a simulator for a loan asks the policy.** `xq sim take` and the MCP tool `sim_take` lent a free
+  simulator and booted it without looking at the machine. Lending a booted one still needs no room, but booting a
+  shut-down one is now let in like one more job: while fewer than `slots` jobs run it boots at once, and beyond
+  `slots` the policy decides. `cores` and `sims` check the machine with a simulator's estimate (1 core, 2 GB) and
+  wait for the last job, or the last simulator booted for a loan, to ramp up; `agent` waits for an admit (with
+  `agentTimeoutSeconds`); a script is asked with `ctx.job.kind` set to `"simulator"` (a job's is `"job"`).
+  `xq sim take --no-boot` skips the check. The descriptions of the `agent` policy (`xq status`, the menu bar,
+  `xq policy list`) now say that it admits each simulator to boot for a loan too. The wait says why, for example
+  `booting it waits for room: waiting for an agent to admit it (xq admit 13, or the MCP tool admit)`, and
+  `sim_take` gives the reason's kind in `blocker.kind`.
+
 ### Added
+- **`maxBootedSimulators`: at most this many simulators booted at once.** Beyond it, booting one for a loan
+  (`xq sim take`, `sim_take`) waits until one shuts down: `4 of at most 4 simulators are booted (maxBootedSimulators)`.
+  Every booted simulator counts, also those of jobs and those booted outside xq, and one lent to boot that is still
+  booting. It holds under every policy; an admit skips it. Unset, there is no limit.
+- The menu bar's **Sims** chip, next to **Policy**, shows `maxBootedSimulators` and sets it for everyone. The new
+  MCP tool `sim_limit` reads it, and sets it under the `agent` policy only; the log says who changed it. `xq status`
+  says `at most 4 simulators booted`, and `sim_list` gives `maxBooted` and `booted`.
+- The menu bar's **Waiting** section lists the waits to borrow a simulator too, after the waiting jobs, each on a
+  card with the simulator, its place, why it waits, **Admit** (when it waits only for room to boot it) and **Cancel**.
+- `xq admit`, the MCP tool `admit` and the menu bar admit a wait to borrow a simulator by its number, so that it
+  boots the simulator without the room check. As for a job, the admit is refused while the simulator is lent or
+  someone waits for it first.
+- `xq status`, `xq sim list` and the MCP tools `status` and `sim_list` show why each wait for a simulator waits
+  (`blocker` and `admitted` for each entry in `waiting`).
 - **Coverage in CI.** CI builds and tests with `--enable-code-coverage`, then `scripts/coverage.py --min 93` prints
   the line coverage per target and per file (`Sources/XQCore` and `Sources/xq`) into the job summary, and fails when
   the total is below 93 %. New tests run the built `xq` in a scratch `XQ_HOME` with fake simulators; line coverage

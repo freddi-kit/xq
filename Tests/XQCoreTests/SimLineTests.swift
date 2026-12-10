@@ -243,3 +243,183 @@ import Testing
         }
     }
 }
+
+/// Booting a shut-down simulator for a loan needs room, as one more job does: beyond slots the policy decides (an
+/// agent's admit, a script, or the built-in rule with a simulator's estimate), and an admit skips the check
+@Suite(.serialized) struct BootRoomTests {
+    let off = Sim(udid: "S1-UDID", name: "iPhone 17e", runtime: "com.apple.CoreSimulator.SimRuntime.iOS-27-0", booted: false)
+    var on: Sim { var s = off; s.booted = true; return s }
+    let roomy = { Resources(cores: 10, load1: 0, availableGB: 30, totalGB: 64, thermal: 0) }
+    let full = { Resources(cores: 10, load1: 0, availableGB: 5, totalGB: 64, thermal: 0) }
+    /// Waiters 500 (a running job's xq run) and 600 (xq sim take) are alive
+    var procs: ProcTable { ProcTable([Proc(pid: 500, ppid: 1, args: "xq run"), Proc(pid: 600, ppid: 1, args: "xq sim take")]) }
+
+    func config(_ policy: String? = nil) -> Config {
+        var c = Config()
+        c.watch = ["no-such-process"]
+        c.rampSeconds = 0
+        c.policy = policy
+        return c
+    }
+
+    /// One job running for 10 minutes (it fills slots 1), and a wait for the simulator
+    func busy(_ now: Date) -> (State, SimWait) {
+        var s = State()
+        var job = Job(id: 1, label: "MyApp build", cwd: "/w/MyApp", argv: ["xcodebuild"], wrapperPid: 500, sims: [],
+                      created: now.addingTimeInterval(-600))
+        job.phase = .running
+        job.started = now.addingTimeInterval(-600)
+        s.jobs = [job]
+        let w = SimWait(id: 2, udid: off.udid, name: off.name, label: "shots", waiter: 600, owner: nil, minutes: 5, since: now)
+        s.simWaits = [w]
+        s.nextId = 3
+        return (s, w)
+    }
+
+    @Test func onlyABootBeyondSlotsAsks() {
+        let now = Date()
+        var (s, w) = busy(now)
+        let agent = config("agent")
+        #expect(Lending.blocker(w, state: s, procs: procs, config: agent, sims: [off], resources: roomy, now: now)
+                == .room(.awaitingAgent(2, nil)))
+        // A booted simulator, or one not to be booted (--no-boot), is lent without asking
+        #expect(Lending.blocker(w, state: s, procs: procs, config: agent, sims: [on], resources: roomy, now: now) == nil)
+        var noBoot = w
+        noBoot.boots = false
+        #expect(Lending.blocker(noBoot, state: s, procs: procs, config: agent, sims: [off], resources: roomy, now: now) == nil)
+        // Within slots it always may, as a job does
+        var two = agent
+        two.slots = 2
+        #expect(Lending.blocker(w, state: s, procs: procs, config: two, sims: [off], resources: roomy, now: now) == nil)
+        // An admit skips the check
+        s.simWaits[0].decision = Job.Decision(kind: .admit, reason: nil, by: "test")
+        #expect(Lending.blocker(s.simWaits[0], state: s, procs: procs, config: agent, sims: [off], resources: roomy, now: now) == nil)
+        // With agentTimeoutSeconds, the cores rule decides once the time has passed
+        var timed = agent
+        timed.agentTimeoutSeconds = 60
+        var since = w
+        since.agentWaitSince = now.addingTimeInterval(-20)
+        #expect(Lending.blocker(since, state: s, procs: procs, config: timed, sims: [off], resources: roomy, now: now)
+                == .room(.awaitingAgent(2, 40)))
+        since.agentWaitSince = now.addingTimeInterval(-61)
+        #expect(Lending.blocker(since, state: s, procs: procs, config: timed, sims: [off], resources: roomy, now: now) == nil)
+    }
+
+    @Test func theBuiltInRuleLooksAtTheMachine() {
+        let now = Date()
+        var (s, w) = busy(now)
+        let cores = config()
+        #expect(Lending.blocker(w, state: s, procs: procs, config: cores, sims: [off], resources: roomy, now: now) == nil)
+        guard case .room(.resources(let why))? = Lending.blocker(w, state: s, procs: procs, config: cores, sims: [off],
+                                                                 resources: full, now: now) else {
+            Issue.record("a boot with too little free memory should wait")
+            return
+        }
+        #expect(why.contains("not enough free memory"), "\(why)")
+        // The simulator booted for the last loan has not ramped up yet
+        var ramp = cores
+        ramp.rampSeconds = 90
+        s.leases = [Lease(udid: "OTHER", name: "iPad", label: "earlier", since: now.addingTimeInterval(-30), id: 9, boot: true)]
+        #expect(Lending.blocker(w, state: s, procs: procs, config: ramp, sims: [off], resources: roomy, now: now) == .room(.ramp(60)))
+        // A script's answer wins over the built-in rule
+        #expect(Lending.blocker(w, state: s, procs: procs, config: config("mine.js"), sims: [off], resources: roomy,
+                                policy: Policy.Decision(allow: false, reason: "not now"), now: now) == .room(.policy("not now")))
+        // Its ctx names the wait as a simulator
+        let ctx = Policy.context(boot: w, state: s, procs: procs, config: cores, resources: roomy(), builtin: nil, now: now)
+        let job = ctx["job"] as? [String: Any]
+        #expect(job?["kind"] as? String == "simulator" && job?["id"] as? Int == 2 && job?["simulator"] as? String == off.name)
+    }
+
+    /// Through the state: the wait remembers when it began to wait for an agent, an admit lets it boot, and the lease
+    /// says it was lent to boot the simulator
+    @Test func anAdmitLetsItBoot() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("xq-boot-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Store.$home.withValue(home) {
+            let now = Date()
+            let (busy, w) = busy(now)
+            try Store.update { s in s = busy }
+            let agent = config("agent")
+            #expect(try Lending.step(w.id, procs: procs, config: agent, sims: [off], resources: roomy, now: now)
+                    == .room(.awaitingAgent(2, nil)))
+            #expect(Store.readState().simWaits.first?.agentWaitSince.map { abs($0.timeIntervalSince(now)) < 1 } == true)
+            try Control.admitSim(w.id, reason: "screenshots first", by: "test")
+            guard case .lent(let l) = try Lending.step(w.id, procs: procs, config: agent, sims: [off], resources: roomy, now: now) else {
+                Issue.record("an admitted wait should be lent")
+                return
+            }
+            #expect(l.boot && l.id == w.id)
+            // Not while the simulator is lent: the admit would not make it go first
+            let later = try Lending.enqueue(off, label: "later", minutes: 5, owner: nil, waiter: 600)
+            #expect(throws: XQError.self) { try Control.admitSim(later.id, reason: nil, by: "test") }
+        }
+    }
+}
+
+extension BootRoomTests {
+    /// maxBootedSimulators: beyond it, a boot for a loan waits even within slots. Every booted simulator counts, and so
+    /// does one lent to boot that is still booting; a booted one is still lent, and an admit skips the limit
+    @Test func atMostMaxBootedSimulators() {
+        let now = Date()
+        var s = State()
+        let w = SimWait(id: 2, udid: off.udid, name: off.name, label: "shots", waiter: 600, owner: nil, minutes: 5, since: now)
+        s.simWaits = [w]
+        let a = Sim(udid: "A", name: "iPhone A", runtime: off.runtime, booted: true)
+        let b = Sim(udid: "B", name: "iPhone B", runtime: off.runtime, booted: true)
+        let c = Sim(udid: "C", name: "iPhone C", runtime: off.runtime, booted: false)
+        var cfg = config()
+        cfg.maxBootedSimulators = 2
+        #expect(Lending.blocker(w, state: s, procs: procs, config: cfg, sims: [off, a, b, c], resources: roomy, now: now)
+                == .room(.booted(2, 2)))
+        #expect(Scheduler.Blocker.booted(2, 2).text == "2 of at most 2 simulators are booted (maxBootedSimulators)")
+        cfg.maxBootedSimulators = 3
+        #expect(Lending.blocker(w, state: s, procs: procs, config: cfg, sims: [off, a, b, c], resources: roomy, now: now) == nil)
+        // C was just lent to boot and is still booting: it counts
+        s.leases = [Lease(udid: c.udid, name: c.name, label: "earlier", since: now, id: 1, boot: true)]
+        #expect(Lending.blocker(w, state: s, procs: procs, config: cfg, sims: [off, a, b, c], resources: roomy, now: now)
+                == .room(.booted(3, 3)))
+        // A booted simulator is lent anyway, and an admit skips the limit
+        #expect(Lending.blocker(w, state: s, procs: procs, config: cfg, sims: [on, a, b, c], resources: roomy, now: now) == nil)
+        var admitted = w
+        admitted.decision = Job.Decision(kind: .admit, reason: nil, by: "test")
+        #expect(Lending.blocker(admitted, state: s, procs: procs, config: cfg, sims: [off, a, b, c], resources: roomy, now: now) == nil)
+        // Zero or negative: no limit
+        let zero = try? JSONDecoder().decode(Config.self, from: Data(#"{"maxBootedSimulators": 0}"#.utf8))
+        #expect(zero?.maxBootedSimulators == nil)
+    }
+}
+
+extension BootRoomTests {
+    func text(_ r: CallTool.Result) -> String {
+        r.content.compactMap { if case .text(let t, _, _) = $0 { t } else { nil } }.joined(separator: "\n")
+    }
+
+    /// sim_limit: anyone may read the limit; an agent may change it only under the agent policy, and the person
+    /// changes it in the menu (Control.setMaxBootedSimulators)
+    @Test func agentsChangeTheLimitOnlyUnderTheAgentPolicy() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("xq-limit-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Store.$home.withValue(home) {
+            try Data(#"{"watch": ["no-such-process"]}"#.utf8).write(to: home.appendingPathComponent("config.json"))
+            let read = await XQMCP.call("sim_limit", [:])
+            #expect(read.isError != true && text(read).hasPrefix("no limit on booted simulators"), "\(text(read))")
+            let refused = await XQMCP.call("sim_limit", ["max": 3])
+            #expect(refused.isError == true && text(refused).contains("only under the agent policy"), "\(text(refused))")
+            #expect(Store.config().maxBootedSimulators == nil)
+
+            try Policy.use("agent")
+            let set = await XQMCP.call("sim_limit", ["max": 3])
+            #expect(set.isError != true && text(set).hasPrefix("at most 3 simulators booted"), "\(text(set))")
+            #expect(Store.config().maxBootedSimulators == 3 && Store.config().watch == ["no-such-process"])
+            #expect(await XQMCP.call("sim_limit", ["max": -1]).isError == true)
+            _ = await XQMCP.call("sim_limit", ["max": 0])
+            #expect(Store.config().maxBootedSimulators == nil)
+
+            // The person, from the menu
+            try Control.setMaxBootedSimulators(4, by: "menu")
+            #expect(Store.config().maxBootedSimulators == 4)
+        }
+    }
+}

@@ -281,6 +281,10 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
     has a lower number is lent it first, but only when it is the head of the queue and would start if it had the
     simulator: the wait then says `#12 MyApp UI tests (MyApp) needs it and is about to start`. A job that still waits
     for a slot, an admit or a hold does not hold back a wait;
+  - lending a booted simulator needs no room, but booting a shut-down one does: it waits while `maxBootedSimulators`
+    simulators are booted, and beyond `slots` the policy decides, as for one more job (the agent policy waits for an
+    admit, and `xq admit 13` or the menu's **Admit** skips both). See
+    [Booting a simulator for a loan](policies.md#booting-a-simulator-for-a-loan);
   - `xq sim take` waits by default and prints `#13 by hand in MyApp: waiting for iPhone 17e (place 2 of 3): <why>`
     when the reason changes (the label is `by hand in <folder>` unless `--label` says otherwise). The place counts
     only the waits for that simulator. `Ctrl-C` gets out of line, and `--no-wait` fails at once instead of waiting
@@ -364,7 +368,17 @@ machine, or an agent) or is held, it also has **Admit**, which does the same as 
 or held shows that on its card, with the reason. Long labels, commands and reasons wrap onto more lines instead of
 being cut off.
 
-Each simulator lists who waits for it, in order (`#14 shots waiting`), each with a **Cancel** button. A simulator
+**Waiting** lists the waiting jobs in queue order, then the waits to borrow a simulator (`xq sim take`, `sim_take`),
+each on a card with its number, label and how long it has waited, the simulator, its place when others wait for the
+same one, and why it waits (for example `lent to #8 Sketchbook recording`, or `booting it waits for room: …`). Each
+has a **Cancel** button. A wait that is free to go but waits for room to boot the simulator also has an **Admit**
+button, the same as `xq admit` (see [Booting a simulator for a loan](policies.md#booting-a-simulator-for-a-loan)); an
+admitted one shows it, as a job does. Under **Simulators**, each simulator also lists who waits for it, in order
+(`#14 shots waiting`).
+
+Next to **Policy** and **Config**, the **Sims** chip shows `maxBootedSimulators` (`≤ 4`, or `no limit`) and sets it
+for everyone, in the config in use. An agent may change it under the `agent` policy (the MCP tool `sim_limit`); the
+chip shows the value either way, and the log says who changed it (`(menu)` or `(MCP)`). A simulator
 lent without a job has a **Return** button (a job's simulator is returned when the job ends, so stop the job
 instead). Both ask first, like **Stop**: **Keep** or **Return now**, **Keep** or **Cancel now**. They do the same as
 `xq sim give --force`, and the log shows them as `(menu)`.
@@ -420,6 +434,7 @@ old rules. The tool `status` shows the server's version.
 | `sim_list` | | Simulators and who has them |
 | `sim_take` | `simulator` (not needed with `job`), `job`, `minutes`, `label`, `wait` (seconds, 0 to 600, default 60) | Get in the simulator's line, then borrow it and get its UDID. It is booted if needed. The lease belongs to the agent's process and ends with `sim_give`, when the agent exits, or after `minutes` (default `leaseMinutes`). If it is not lent within `wait` seconds, the answer has `"taken": false`, the number and the place, which are kept. With `job`, keeps waiting for that number or returns the simulator. A simulator in `neverUse`, or one that belongs to a turn taken through this agent's process, is refused at once |
 | `sim_give` | `job` or `simulator` | Return a simulator borrowed through this agent's process (`returned`), or stop waiting for one (`withdrew`). One borrowed by a job or by someone else is refused |
+| `sim_limit` | `max` (0 for no limit) | `maxBootedSimulators` and how many simulators are booted now. With `max`, sets it for everyone, but only under the `agent` policy; under another policy it is refused, and the person sets it in the menu bar or the config |
 | `policy_list`, `policy_use` | `name` | List policies, and choose one in your config file in use, like `xq policy use` |
 | `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |
 
@@ -431,9 +446,11 @@ process that waits for it, `xq take` or the MCP server); one made with the MCP t
 (`[{kind, text}]`, such as `{kind: "simUnknown", text}`; see [Simulators](#simulators)), and a job or take with
 `--sim all` has `allSimulators: true`. A simulator's `lease` has `id` (the
 number of an `xq sim take` or `sim_take`), `job` (the job that borrowed it with `--sim`), and `agent: true` when it was
-borrowed with `sim_take`; `waiting` lists who waits for it (`id`, `label`, `since`). `xq status` and `xq sim list`
+borrowed with `sim_take`; `waiting` lists who waits for it (`id`, `label`, `since`, `blocker` with `kind` and `text`
+unless it is lent at its next check, and `admitted: true` once admitted). `xq status` and `xq sim list`
 show the same as `lent to #8 Sketchbook recording (ends in 42 min)` and
-`waiting: #9 MyApp UI tests, #11 Widgets screenshots`. Simulators that someone waits for are always shown.
+`waiting: #9 MyApp UI tests, #11 Widgets screenshots`, and a wait that waits for room to boot the simulator with its
+reason: `waiting: #9 shots (booting it waits for room: waiting for an agent to admit it (xq admit 9, or the MCP tool admit))`. Simulators that someone waits for are always shown.
 
 Tools that take a job number say what a number that is not a waiting or running job is: a simulator's wait or loan
 (`#13 is shots, waiting for the simulator iPhone 17e, not a job (withdraw it with xq sim give 13 or sim_give)`), a

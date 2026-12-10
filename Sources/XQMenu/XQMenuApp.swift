@@ -66,6 +66,8 @@ final class MenuModel {
     /// Policies and config files that can be chosen, and the ones in use
     var policies: [Policy.Choice] = []
     var policy = "cores"
+    /// maxBootedSimulators in the config in use (nil: no limit)
+    var maxBooted: Int?
     var configs: [String] = []
     var config = "default"
     /// Why the last choice failed
@@ -123,6 +125,7 @@ final class MenuModel {
     private func loadChoices() {
         policies = Policy.choices()
         policy = Policy.name(Store.config())
+        maxBooted = Store.config().maxBootedSimulators
         configs = Store.configNames()
         config = Store.activeConfig.name
     }
@@ -157,6 +160,7 @@ final class MenuModel {
             let choices = full ? Policy.choices() : nil
             let configs = full ? Store.configNames() : nil
             let policy = Policy.name(Store.config()), config = Store.activeConfig.name
+            let maxBooted = Store.config().maxBootedSimulators
             await MainActor.run {
                 // Keep the last full answer about room while the menu is closed
                 if !full, let old = self.snap { s.policy = old.policy }
@@ -164,6 +168,7 @@ final class MenuModel {
                 if let choices { self.policies = choices }
                 if let configs { self.configs = configs }
                 self.policy = policy
+                self.maxBooted = maxBooted
                 self.config = config
                 self.busy = false
             }
@@ -173,6 +178,12 @@ final class MenuModel {
     /// Use a policy for everyone (written to the config in use)
     func choosePolicy(_ name: String) {
         do { try Policy.use(name); choiceError = nil } catch { choiceError = "\(error)" }
+        refresh()
+    }
+
+    /// How many simulators may be booted at once, for everyone (nil: no limit)
+    func chooseMaxBooted(_ n: Int?) {
+        do { try Control.setMaxBootedSimulators(n, by: "menu"); choiceError = nil } catch { choiceError = "\(error)" }
         refresh()
     }
 
@@ -198,6 +209,12 @@ final class MenuModel {
     /// Let it past the room check (the same as xq admit)
     func admit(_ job: Job) {
         _ = try? Control.admit(job.id, reason: nil, by: "menu")
+        refresh()
+    }
+
+    /// Let a wait for a simulator boot it without the room check (the same as xq admit)
+    func admitSim(_ w: SimWait) {
+        _ = try? Control.admitSim(w.id, reason: nil, by: "menu")
         refresh()
     }
 
@@ -352,6 +369,7 @@ struct MenuContent: View {
             HStack(spacing: 6) {
                 if model.rendering {
                     ChipLabel(title: "Policy", value: model.policy, tint: Tint.builds)
+                    ChipLabel(title: "Sims", value: maxBootedText, tint: Tint.sim)
                     ChipLabel(title: "Config", value: model.config, tint: Tint.memory)
                 } else {
                     Menu {
@@ -363,6 +381,19 @@ struct MenuContent: View {
                         }
                     } label: {
                         ChipLabel(title: "Policy", value: model.policy, tint: Tint.builds)
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    // How many simulators may be booted at once (maxBootedSimulators; an agent may change it under
+                    // the agent policy, and it shows here either way)
+                    Menu {
+                        Toggle("No limit", isOn: Binding(get: { model.maxBooted == nil }, set: { _ in model.chooseMaxBooted(nil) }))
+                        ForEach(Array(Set(Array(1...8) + [model.maxBooted].compactMap { $0 })).sorted(), id: \.self) { n in
+                            Toggle("At most \(n) booted", isOn: Binding(get: { model.maxBooted == n }, set: { _ in model.chooseMaxBooted(n) }))
+                        }
+                    } label: {
+                        ChipLabel(title: "Sims", value: maxBootedText, tint: Tint.sim)
                     }
                     .menuStyle(.button)
                     .buttonStyle(.plain)
@@ -384,20 +415,26 @@ struct MenuContent: View {
         }
     }
 
+    /// The Sims chip: "≤ 4" or "no limit"
+    private var maxBootedText: String { model.maxBooted.map { "≤ \($0)" } ?? "no limit" }
+
     // MARK: Jobs
 
     @ViewBuilder
     private func jobs(_ snap: Snapshot) -> some View {
         let st = snap.state
-        if !st.running.isEmpty || !st.waiting.isEmpty || !snap.foreign.isEmpty {
+        if !st.running.isEmpty || !st.waiting.isEmpty || !st.simWaits.isEmpty || !snap.foreign.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 if !st.running.isEmpty {
                     SectionTitle("Running", count: st.running.count, tint: Tint.running)
                     ForEach(st.running) { j in jobCard(j, snap: snap) }
                 }
-                if !st.waiting.isEmpty {
-                    SectionTitle("Waiting", count: st.waiting.count, tint: Tint.waiting).padding(.top, st.running.isEmpty ? 0 : 6)
+                // Waiting jobs in queue order, then waits to borrow a simulator (each simulator has its own line)
+                if !st.waiting.isEmpty || !st.simWaits.isEmpty {
+                    SectionTitle("Waiting", count: st.waiting.count + st.simWaits.count, tint: Tint.waiting)
+                        .padding(.top, st.running.isEmpty ? 0 : 6)
                     ForEach(st.waiting) { j in jobCard(j, snap: snap) }
+                    ForEach(st.simWaits.sorted { $0.id < $1.id }, id: \.id) { w in simWaitCard(w, snap: snap) }
                 }
                 if !snap.foreign.isEmpty {
                     let roots = ProcTable.collapsed(snap.foreign)
@@ -445,6 +482,34 @@ struct MenuContent: View {
                 Text(meta(j, snap: snap)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 buttons(j, snap: snap, running: running)
+            }
+        }
+    }
+
+    /// A wait to borrow a simulator (xq sim take, sim_take): which simulator, why it waits, and Admit when it waits
+    /// only for room to boot it
+    private func simWaitCard(_ w: SimWait, snap: Snapshot) -> some View {
+        Card(tint: Tint.waiting) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("#\(w.id)").font(.callout.monospacedDigit().weight(.bold)).foregroundStyle(Tint.waiting)
+                Text(w.label).font(.callout.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                Elapsed(since: w.since).font(.callout.monospacedDigit().weight(.medium)).foregroundStyle(.secondary)
+            }
+            if let d = w.decision {
+                Label(d.text, systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium)).foregroundStyle(Tint.ok).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                let place = Lending.place(of: w, in: snap.state)
+                Text((["simulator \(w.name)"] + (place.of > 1 ? ["place \(place.place) of \(place.of)"] : [])
+                      + [snap.simWaitText(w) ?? "lent at its next check"]).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
+                if snap.simWaitNeedsRoom(w), model.confirmingSim != "#\(w.id)" {
+                    Button("Admit") { model.admitSim(w) }.buttonStyle(PillButtonStyle(tint: Tint.ok))
+                }
+                simButtons("#\(w.id)", ask: "Cancel", confirm: "Cancel now") { model.giveSim("#\(w.id)") }
             }
         }
     }
@@ -530,14 +595,12 @@ struct MenuContent: View {
                             simButtons("shutdown \(s.udid)", ask: "Shut down", confirm: "Shut down now") { model.shutDownSim(s) }
                         }
                     }
-                    // Who waits for it, in order
+                    // Who waits for it, in order (why, Admit and Cancel are on its card under Waiting)
                     ForEach(Lending.line(for: s.udid, in: snap.state), id: \.id) { w in
                         HStack(spacing: 6) {
                             Text("#\(w.id)").font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(Tint.waiting)
                             Text(w.label).font(.caption).fixedSize(horizontal: false, vertical: true)
-                            Text("waiting").font(.caption).foregroundStyle(.secondary)
-                            Spacer(minLength: 6)
-                            simButtons("#\(w.id)", ask: "Cancel", confirm: "Cancel now") { model.giveSim("#\(w.id)") }
+                            Text(w.admitted ? "admitted" : "waiting").font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(.leading, 16)
                     }

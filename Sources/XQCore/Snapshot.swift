@@ -23,6 +23,8 @@ public struct Snapshot: Sendable {
     public var headBlocker: Scheduler.Blocker?
     /// What counts against slots: running jobs plus watched programs outside xq
     public var occupied = 0
+    /// Why each wait to borrow a simulator waits (Lending.blocker), by number. A wait missing here is lent at its next check
+    public var simWaitSteps: [Int: Lending.Step] = [:]
 
     /// The process table this snapshot was made from (reused for idle simulator shutdown)
     public var procs = ProcTable([])
@@ -69,12 +71,43 @@ public struct Snapshot: Sendable {
         let headBlocker = head.flatMap {
             Scheduler.blocker(for: $0.id, state: state, procs: procs, config: config, resources: { resources }, policy: decided, now: now)
         }
+        // Each wait for a simulator; a script is asked about booting one only when that is all it waits for
+        var simWaitSteps: [Int: Lending.Step] = [:]
+        if !sims.isEmpty {
+            for w in state.simWaits {
+                var decided: Policy.Decision?
+                if evaluatePolicy, Policy.isCustom(config), !w.admitted, Scheduler.boots(w, sims: sims),
+                   Scheduler.simWaitBlocker(w, state: state, procs: procs, config: config, sims: sims, resources: { resources }) == nil {
+                    let builtin = Scheduler.builtinBootRule(for: w, state: state, procs: procs, config: config, sims: sims,
+                                                            resources: resources, now: now)
+                    let ctx = Policy.context(boot: w, state: state, procs: procs, config: config, resources: resources,
+                                             builtin: builtin, now: now)
+                    if case .decided(let d) = await Policy.decide(config: config, context: ctx) { decided = d }
+                }
+                simWaitSteps[w.id] = Lending.blocker(w, state: state, procs: procs, config: config, sims: sims,
+                                                     resources: { resources }, policy: decided, now: now)
+            }
+        }
         return Snapshot(state: state, config: config, foreign: foreign, inside: inside, sims: sims,
                         simUsers: Sims.usedBy(foreign, sims: sims), resources: resources, taken: now,
                         ownCores: Scheduler.ownCores(state: state, procs: procs),
                         buildCores: Scheduler.buildCores(state: state, procs: procs, foreignRoots: procs.roots(of: foreign)),
                         policy: policy, headBlocker: headBlocker,
-                        occupied: state.running.count + procs.roots(of: foreign).count)
+                        occupied: state.running.count + procs.roots(of: foreign).count, simWaitSteps: simWaitSteps)
+    }
+
+    /// Why wait w waits, for people: nil when it is lent at its next check
+    public func simWaitText(_ w: SimWait) -> String? {
+        switch simWaitSteps[w.id] {
+        case .waiting(let why)?: why
+        case .room(let b)?: "booting it waits for room: \(b.text)"
+        default: nil
+        }
+    }
+
+    /// Whether wait w waits only for room to boot its simulator, which an admit would skip (the menu's Admit)
+    public func simWaitNeedsRoom(_ w: SimWait) -> Bool {
+        if case .room? = simWaitSteps[w.id] { true } else { false }
     }
 
     /// Nothing is running or waiting
@@ -96,10 +129,14 @@ public struct Snapshot: Sendable {
 
     /// Slot summary, e.g. "limit 2 (automatic: 10 cores ÷ 4 cores per job)"
     public var slotText: String {
+        slotsAndPolicyText + (config.maxBootedSimulators.map { "; at most \($0) simulators booted" } ?? "")
+    }
+
+    private var slotsAndPolicyText: String {
         if let label = Policy.label(config) { return "policy: \(label) (it decides beyond slots \(max(1, config.slots)))" }
         if Policy.byAgent(config) {
             let t = config.agentTimeoutSeconds
-            return "policy: agent (an agent or a person admits each job beyond slots \(max(1, config.slots))"
+            return "policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots \(max(1, config.slots))"
                 + (t > 0 ? String(format: ", or the built-in rule after %g s)", t) : ")")
         }
         let c = Planner.capacity(config: config, resources: resources, history: state.history)
@@ -123,7 +160,7 @@ public struct Snapshot: Sendable {
         if let free = freeSlotText { return (true, free) }
         if Policy.byAgent(config) {
             if let head = state.waiting.first, head.admitted { return (true, "#\(head.id) is admitted") }
-            return (false, "an agent or a person admits each job beyond slots (xq admit, or the MCP tool admit)")
+            return (false, "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots (xq admit, or the MCP tool admit)")
         }
         switch policy {
         case .decided(let d): return (d.allow, d.reason)
@@ -237,7 +274,11 @@ public enum Format {
             }
         }
         let line = Lending.line(for: sim.udid, in: snap.state)
-        if !line.isEmpty { tags.append("waiting: " + line.map { "#\($0.id) \($0.label)" }.joined(separator: ", ")) }
+        if !line.isEmpty {
+            tags.append("waiting: " + line.map { w in
+                "#\(w.id) \(w.label)" + (snap.simWaitNeedsRoom(w) ? " (\(snap.simWaitText(w) ?? ""))" : "")
+            }.joined(separator: ", "))
+        }
         return "\(sim.name) (\(sim.os)) \(sim.udid.prefix(8))  " + tags.joined(separator: ", ")
     }
 

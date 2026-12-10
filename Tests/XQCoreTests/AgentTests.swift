@@ -179,7 +179,7 @@ import Testing
         let snap = await Snapshot.make(state: s, config: c, procs: procs, sims: [], resources: Self.roomy, now: now)
         #expect(snap.headBlocker == .awaitingAgent(2, nil))
         let report = Format.report(snap)
-        #expect(report.contains("policy: agent (an agent or a person admits each job beyond slots 1)"))
+        #expect(report.contains("policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots 1)"))
         #expect(report.contains("why: waiting for an agent to admit it (xq admit 2, or the MCP tool admit)"))
         #expect(report.contains("held (MCP): later"))
         #expect(!snap.room.fits)
@@ -255,7 +255,7 @@ import Testing
     @Test func listsEveryToolWithAnObjectSchema() {
         let names = XQMCP.tools.map(\.name)
         #expect(names == ["status", "take", "give", "guide", "explain", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
-                          "sim_give", "policy_list", "policy_use", "config_list", "config_use"])
+                          "sim_give", "sim_limit", "policy_list", "policy_use", "config_list", "config_use"])
         for t in XQMCP.tools {
             #expect(t.inputSchema.objectValue?["type"] == "object", "\(t.name)")
             #expect((t.description ?? "").count > 20, "\(t.name) needs a description")

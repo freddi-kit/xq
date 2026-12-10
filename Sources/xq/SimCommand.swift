@@ -93,7 +93,8 @@ struct SimCommand: AsyncParsableCommand {
             let owner = self.owner ?? parent.flatMap { $0.agentTake ? nil : $0.wrapperPid }
             func enqueue() -> SimWait {
                 do {
-                    return try Lending.enqueue(sim, label: lab, minutes: minutes, owner: owner, waiter: getpid(), taker: getppid())
+                    return try Lending.enqueue(sim, label: lab, minutes: minutes, owner: owner, waiter: getpid(), taker: getppid(),
+                                               boots: !noBoot)
                 } catch {
                     fail("cannot write the state: \(error)")
                 }
@@ -111,7 +112,7 @@ struct SimCommand: AsyncParsableCommand {
             while lease == nil {
                 let step: Lending.Step
                 do {
-                    step = try Lending.step(w.id, procs: await ProcTable.current(), config: Store.config(), sims: sims)
+                    step = try await Lending.look(w.id).step
                 } catch {
                     fail("cannot write the state: \(error)")
                 }
@@ -127,7 +128,12 @@ struct SimCommand: AsyncParsableCommand {
                     runner.jobId = w.id
                     say("#\(old) lost its place in the line for \(sim.name) (an older xq rewrote the state); waiting again as #\(w.id)")
                     last = ""
-                case .waiting(let why):
+                case .waiting, .room:
+                    let why = switch step {
+                    case .room(let b): "booting it waits for room: \(b.text)"
+                    case .waiting(let why): why
+                    default: ""
+                    }
                     if noWait {
                         _ = try? Lending.cancel(w.id, by: "--no-wait")
                         fail("\(sim.name) cannot be lent now: \(why)", code: 1)
