@@ -193,7 +193,8 @@ struct PolicyCommand: AsyncParsableCommand {
                 return
             }
             guard Policy.isCustom(cfg) else {
-                let said = job.flatMap { Scheduler.blocker(for: $0.id, state: state, procs: procs, config: cfg, resources: { machine }) }
+                // With a job waiting, its own blocker (nil: it starts, for example once admitted); with none, the rule alone
+                let said = job.map { Scheduler.blocker(for: $0.id, state: state, procs: procs, config: cfg, resources: { machine }) }
                     ?? builtin
                 output("\(Policy.name(cfg)) (built-in): " + (said.map { "wait: \($0.text)" } ?? "one more fits"))
                 return

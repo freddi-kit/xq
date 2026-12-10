@@ -532,7 +532,7 @@ import Testing
         env["XQ_CONFIG"] = nil
         process.environment = env
         process.currentDirectoryURL = home
-        let input = Pipe(), output = Pipe(), errors = Pipe()
+        let input = Pipe.unshared(), output = Pipe.unshared(), errors = Pipe.unshared()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errors

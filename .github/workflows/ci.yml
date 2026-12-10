@@ -36,7 +36,11 @@ jobs:
           restore-keys: spm-${{ runner.os }}-
 
       - name: Build
-        run: swift build --build-tests
+        run: swift build --build-tests --enable-code-coverage
 
       - name: Test
-        run: swift test --skip-build
+        run: swift test --skip-build --enable-code-coverage
+
+      # The table goes to the job summary; the run fails if the total drops below the floor
+      - name: Coverage
+        run: python3 scripts/coverage.py --min 93

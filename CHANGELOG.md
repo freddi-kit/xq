@@ -5,6 +5,16 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Coverage in CI.** CI builds and tests with `--enable-code-coverage`, then `scripts/coverage.py --min 93` prints
+  the line coverage per target and per file (`Sources/XQCore` and `Sources/xq`) into the job summary, and fails when
+  the total is below 93 %. New tests run the built `xq` in a scratch `XQ_HOME` with fake simulators; line coverage
+  went from 72.3 % to 96.3 % (237 tests in 43 suites).
+
+### Fixed
+- `xq policy check` with a built-in policy said `wait: <why>` for a waiting job that had been admitted. It now says
+  `one more fits`, since an admitted job starts at its next check. The rule alone answers only when nothing waits.
+
 ## [0.5.0] - 2026-12-10
 
 ### Changed

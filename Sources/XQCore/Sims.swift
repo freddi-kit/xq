@@ -24,9 +24,65 @@ public struct Sim: Equatable, Sendable {
     }
 }
 
+#if DEBUG
+/// For tests, in debug builds only: XQ_FAKE_SIMULATORS names a JSON file shaped like the output of
+/// `xcrun simctl list devices available -j`. While it is set, xq lists the simulators in that file, and booting or
+/// shutting one down only changes its "state" there: simctl never runs, so no real simulator is touched
+enum FakeSims {
+    static var url: URL? {
+        guard let p = ProcessInfo.processInfo.environment["XQ_FAKE_SIMULATORS"], !p.isEmpty else { return nil }
+        return URL(fileURLWithPath: p)
+    }
+
+    /// The simulators in the file, or nil when XQ_FAKE_SIMULATORS is not set
+    static func list() -> [Sim]? {
+        guard let url else { return nil }
+        return locked(url) { (try? Data(contentsOf: url)).map(Sims.parse) ?? [] }
+    }
+
+    /// Marks one booted or shut down in the file; false when XQ_FAKE_SIMULATORS is not set
+    static func set(_ udid: String, booted: Bool) -> Bool {
+        guard let url else { return false }
+        locked(url) {
+            guard let data = try? Data(contentsOf: url),
+                  var root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  var devices = root["devices"] as? [String: [[String: Any]]] else { return }
+            for (runtime, list) in devices {
+                devices[runtime] = list.map { d in
+                    guard (d["udid"] as? String)?.caseInsensitiveCompare(udid) == .orderedSame else { return d }
+                    var d = d
+                    d["state"] = booted ? "Booted" : "Shutdown"
+                    return d
+                }
+            }
+            root["devices"] = devices
+            if let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) {
+                try? out.write(to: url, options: .atomic)
+            }
+        }
+        return true
+    }
+
+    /// Several xq processes may read and write the file at once
+    private static func locked<T>(_ url: URL, _ body: () -> T) -> T {
+        let fd = open(url.path + ".lock", O_CREAT | O_RDWR, 0o644)
+        if fd >= 0 { flock(fd, LOCK_EX) }
+        defer { if fd >= 0 { flock(fd, LOCK_UN); close(fd) } }
+        return body()
+    }
+}
+#else
+/// Release builds ignore XQ_FAKE_SIMULATORS
+enum FakeSims {
+    static func list() -> [Sim]? { nil }
+    static func set(_ udid: String, booted: Bool) -> Bool { false }
+}
+#endif
+
 public enum Sims {
     /// xcode: list with this Xcode's simctl (nil uses the normally selected Xcode)
     public static func list(xcode: Xcode? = nil) async -> [Sim] {
+        if let fake = FakeSims.list() { return fake }
         let x: Xcode? = if let xcode { xcode } else { try? await Xcodes.resolve() }
         guard let out = await Shell.run("/usr/bin/xcrun", ["simctl", "list", "devices", "available", "-j"], env: Xcodes.environment(for: x)),
               let data = out.data(using: .utf8) else { return [] }
@@ -84,6 +140,10 @@ public enum Sims {
 
     /// Boots the simulator if it is shut down and waits until it has finished booting (returns at once if already booted)
     public static func boot(_ udid: String, xcode: Xcode?) async {
+        if FakeSims.set(udid, booted: true) {
+            Log.sims.notice("booted \(udid, privacy: .public) (XQ_FAKE_SIMULATORS)")
+            return
+        }
         let env = Xcodes.environment(for: xcode)
         let start = Date()
         Log.sims.info("booting \(udid, privacy: .public)")
@@ -98,6 +158,10 @@ public enum Sims {
     }
 
     public static func shutdown(_ udid: String, xcode: Xcode?) async {
+        if FakeSims.set(udid, booted: false) {
+            Log.sims.notice("shut down \(udid, privacy: .public) (XQ_FAKE_SIMULATORS)")
+            return
+        }
         let ok = await Shell.run("/usr/bin/xcrun", ["simctl", "shutdown", udid], env: Xcodes.environment(for: xcode)) != nil
         if ok {
             Log.sims.notice("shut down \(udid, privacy: .public)")
