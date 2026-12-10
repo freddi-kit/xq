@@ -59,8 +59,10 @@ final class MenuModel {
     var snap: Snapshot?
     /// The job we are asking to confirm stopping
     var confirming: Int?
-    /// The simulator loan (its UDID) or wait (#number) we are asking to confirm giving back
+    /// The simulator loan (its UDID) or wait (#number) we are asking to confirm giving back, or "shutdown <UDID>"
     var confirmingSim: String?
+    /// Simulators being shut down from the menu (UDIDs)
+    var shuttingDown: Set<String> = []
     /// Policies and config files that can be chosen, and the ones in use
     var policies: [Policy.Choice] = []
     var policy = "cores"
@@ -204,6 +206,17 @@ final class MenuModel {
         _ = try? Control.giveSim(key, force: true, mine: { _ in true }, mineWait: { _ in true }, by: "menu")
         confirmingSim = nil
         refresh()
+    }
+
+    /// Shut down a simulator nobody has (refused if someone borrowed it in the meantime)
+    func shutDownSim(_ sim: Sim) {
+        confirmingSim = nil
+        shuttingDown.insert(sim.udid)
+        Task {
+            try? await Sims.shutdownNow(sim, by: "menu")
+            shuttingDown.remove(sim.udid)
+            refresh()
+        }
     }
 }
 
@@ -502,9 +515,14 @@ struct MenuContent: View {
                             Text(simStatus(s, snap: snap)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 6)
-                        // A job's simulator is returned when the job ends (stop the job instead)
+                        // A job's simulator is returned when the job ends (stop the job instead). One that is lent,
+                        // asked for or waited for is not shut down
                         if let l = snap.lease(s.udid), l.jobId == nil {
-                            simButtons(l.udid, ask: "Return", confirm: "Return now")
+                            simButtons(l.udid, ask: "Return", confirm: "Return now") { model.giveSim(l.udid) }
+                        } else if model.shuttingDown.contains(s.udid) {
+                            Text("shutting down").font(.caption).foregroundStyle(.secondary)
+                        } else if snap.canShutDown(s) {
+                            simButtons("shutdown \(s.udid)", ask: "Shut down", confirm: "Shut down now") { model.shutDownSim(s) }
                         }
                     }
                     // Who waits for it, in order
@@ -514,7 +532,7 @@ struct MenuContent: View {
                             Text(w.label).font(.caption).fixedSize(horizontal: false, vertical: true)
                             Text("waiting").font(.caption).foregroundStyle(.secondary)
                             Spacer(minLength: 6)
-                            simButtons("#\(w.id)", ask: "Cancel", confirm: "Cancel now")
+                            simButtons("#\(w.id)", ask: "Cancel", confirm: "Cancel now") { model.giveSim("#\(w.id)") }
                         }
                         .padding(.leading, 16)
                     }
@@ -523,12 +541,12 @@ struct MenuContent: View {
         }
     }
 
-    /// Give back a loan or withdraw a wait, after a Keep / confirm step (as Stop does for jobs)
+    /// Give back a loan, withdraw a wait or shut a simulator down, after a Keep / confirm step (as Stop does for jobs)
     @ViewBuilder
-    private func simButtons(_ key: String, ask: String, confirm: String) -> some View {
+    private func simButtons(_ key: String, ask: String, confirm: String, action: @escaping () -> Void) -> some View {
         if model.confirmingSim == key {
             Button("Keep") { model.confirmingSim = nil }.buttonStyle(PillButtonStyle())
-            Button(confirm) { model.giveSim(key) }.buttonStyle(PillButtonStyle(tint: Tint.bad, filled: true))
+            Button(confirm, action: action).buttonStyle(PillButtonStyle(tint: Tint.bad, filled: true))
         } else {
             Button(ask) { model.confirmingSim = key }.buttonStyle(PillButtonStyle(tint: Tint.bad))
         }

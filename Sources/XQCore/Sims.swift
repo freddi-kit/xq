@@ -136,6 +136,27 @@ public enum Sims {
         return targets
     }
 
+    /// Shuts down one booted simulator now, by hand (the menu's Shut down). Refused while it is lent, a job has it, someone
+    /// waits for it, or it is in keepBooted (Scheduler.shutdownBlocker). While shutting down, a lease labeled as such is
+    /// added so anyone trying to borrow it waits. by: who did it, for the log
+    public static func shutdownNow(_ sim: Sim, by: String) async throws {
+        let procs = await ProcTable.current()
+        let cfg = Store.config()
+        let me = ProcessInfo.processInfo.processIdentifier
+        let label = "xq (shutting down)"
+        let why: String? = try Store.update { s in
+            Scheduler.tidy(&s, procs: procs)
+            if let why = Scheduler.shutdownBlocker(sim.udid, state: s, config: cfg) { return why }
+            s.leases.append(Lease(udid: sim.udid, name: sim.name, label: label, until: Date().addingTimeInterval(180), ownerPid: me))
+            return nil
+        }
+        if let why { throw XQError.sim("\(sim.name) is not shut down: \(why)") }
+        let what = "\(sim.name) (\(sim.os), \(sim.udid))"
+        Log.sims.notice("shutting down \(what, privacy: .public) by hand (\(by, privacy: .public))")
+        await shutdown(sim.udid, xcode: try? await Xcodes.resolve())
+        _ = try? Store.update { s in s.leases.removeAll { $0.label == label && $0.ownerPid == me && $0.udid == sim.udid } }
+    }
+
     /// Simulators used by xcodebuild etc. outside xq (those with the UDID in their arguments)
     public static func usedBy(_ procs: [Proc], sims: [Sim]) -> [String: Proc] {
         var out: [String: Proc] = [:]

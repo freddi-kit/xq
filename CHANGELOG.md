@@ -5,6 +5,12 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- The menu has a **Shut down** button for each booted simulator that nobody has borrowed, no job asked for, nobody
+  waits for, and that is not in `keepBooted`. It asks first (**Keep** or **Shut down now**) and shuts the simulator
+  down at once, even with apps running inside. A lent simulator has no such button, and one borrowed in the meantime
+  is not shut down.
+
 ## [0.4.1] - 2026-12-09
 
 ### Changed

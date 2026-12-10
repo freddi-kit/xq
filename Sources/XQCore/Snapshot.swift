@@ -89,6 +89,11 @@ public struct Snapshot: Sendable {
 
     public func lease(_ udid: String) -> Lease? { state.leases.first { $0.udid == udid } }
 
+    /// Whether it can be shut down by hand now: booted, and nobody has it, asked for it or waits for it (Sims.shutdownNow)
+    public func canShutDown(_ sim: Sim) -> Bool {
+        sim.booted && Scheduler.shutdownBlocker(sim.udid, state: state, config: config) == nil
+    }
+
     /// Slot summary, e.g. "limit 2 (automatic: 10 cores ÷ 4 cores per job)"
     public var slotText: String {
         if let label = Policy.label(config) { return "policy: \(label) (it decides beyond slots \(max(1, config.slots)))" }
