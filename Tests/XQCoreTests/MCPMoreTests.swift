@@ -337,12 +337,17 @@ final class MCPSession {
         try await reply(try start(name, arguments))
     }
 
+    /// Closes its stdin, so that the server ends; it is stopped if it still runs 10 s later. It does not wait, so
+    /// that defer can call it
     func close() {
         try? input.fileHandleForWriting.close()
-        let deadline = Date().addingTimeInterval(10)
-        while process.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
-        if process.isRunning { process.terminate() }
         output.fileHandleForReading.readabilityHandler = nil
+        let process = process
+        Task {
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning, Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
+            if process.isRunning { process.terminate() }
+        }
     }
 }
 
@@ -504,7 +509,7 @@ final class MCPSession {
         let n = job(wait)
         #expect(!wait.isError && wait.text.hasPrefix("#\(n) F rec waits for iPhone 17e"), "\(wait.text)")
         try state(cli) { s in s.leases = [] }
-        try cli.eventually("the server lends and boots the simulator", seconds: 15) { cli.booted(Self.oldPhone) }
+        try await cli.eventually("the server lends and boots the simulator", seconds: 15) { cli.booted(Self.oldPhone) }
         #expect(read(cli).leases.map(\.id) == [n] && read(cli).simWaits.isEmpty)
         let got = try await mcp.call("sim_take", ["job": n, "wait": 0])
         #expect(got.text.hasPrefix("You already have iPhone 17e (iOS 26.2): \(Self.oldPhone)"), "\(got.text)")
@@ -515,7 +520,7 @@ final class MCPSession {
             s.leases.append(Lease(udid: Self.pad, name: "iPad Pro 11-inch (M5)", label: "someone else", until: Date().addingTimeInterval(600)))
         }
         let id = try mcp.start("sim_take", ["simulator": "iPad Pro 11-inch (M5)", "label": "G rec", "wait": 8])
-        try cli.eventually("the wait is in line") { read(cli).simWaits.contains { $0.label == "G rec" } }
+        try await cli.eventually("the wait is in line") { read(cli).simWaits.contains { $0.label == "G rec" } }
         try await Task.sleep(for: .milliseconds(500))
         try state(cli) { s in s.simWaits.removeAll { $0.label == "G rec" } }
         let ended = try await mcp.reply(id)
@@ -537,7 +542,7 @@ final class MCPSession {
         let mcp = try await MCPSession(cli)
         defer { mcp.close() }
         let id = try mcp.start("take", ["label": "MyApp in Xcode", "wait": 8])
-        try cli.eventually("the turn is queued") { read(cli).waiting.contains { $0.id == 2 } }
+        try await cli.eventually("the turn is queued") { read(cli).waiting.contains { $0.id == 2 } }
         // Taken out while take sleeps between its looks at the queue (every 2 s)
         try await Task.sleep(for: .milliseconds(1_000))
         try state(cli) { s in s.jobs.removeAll { $0.id == 2 } }

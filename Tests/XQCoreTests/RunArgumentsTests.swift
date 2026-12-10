@@ -26,23 +26,20 @@ import Testing
         var err: String
     }
 
-    static func xq(_ args: [String], home: URL) throws -> Result {
+    static func xq(_ args: [String], home: URL) async throws -> Result {
         let xq = try #require(MCPStdioTests.xq, "xq was not built")
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: xq)
-        process.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["XQ_HOME"] = home.path
         env["XQ_POLICY"] = nil
         env["XQ_CONFIG"] = nil
         env["XQ_JOB_ID"] = nil
-        process.environment = env
-        let r = try Capture.run(process)
-        #expect(r.finished, "xq \(args.joined(separator: " ")) finishes")
-        return Result(status: r.status, out: r.out, err: r.err)
+        let b = try await Background.launch(xq, args, env: env, cwd: home, output: home)
+        defer { b.remove() }
+        let status = await b.finish(seconds: 60)
+        return Result(status: status, out: b.out, err: b.err)
     }
 
-    @Test func helpAndMistakesQueueNothing() throws {
+    @Test func helpAndMistakesQueueNothing() async throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("xq-run-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -50,18 +47,18 @@ import Testing
         try Data(#"{"watch": ["no-such-process"]}"#.utf8).write(to: home.appendingPathComponent("config.json"))
 
         for args in [["run", "--help"], ["run", "-h"], ["run", "--label", "x", "--help"]] {
-            let r = try Self.xq(args, home: home)
+            let r = try await Self.xq(args, home: home)
             #expect(r.status == 0, "\(args)")
             #expect(r.out.contains("USAGE: xq run [options] -- <command>"), "\(args): \(r.out)")
         }
         for args in [["run", "--lable", "x", "--", "/bin/echo"], ["run", "--label", "x"], ["run", "--"]] {
-            let r = try Self.xq(args, home: home)
+            let r = try await Self.xq(args, home: home)
             #expect(r.status == 64, "\(args)")
             #expect(r.err.contains("xq run [options] -- <command>"), "\(args): \(r.err)")
         }
 
         // After -- an option goes to the command. It is the first job, so nothing above was queued
-        let r = try Self.xq(["run", "--", "/bin/echo", "--help"], home: home)
+        let r = try await Self.xq(["run", "--", "/bin/echo", "--help"], home: home)
         #expect(r.status == 0)
         #expect(r.out == "--help\n")
         #expect(r.err.contains("#1 "), "\(r.err)")

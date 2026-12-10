@@ -28,7 +28,11 @@ let package = Package(
         ]),
         .executableTarget(name: "XQMenu", dependencies: ["XQCore"]),
         // xq is a dependency so that it is built before the tests that start `xq mcp`
-        .testTarget(name: "XQCoreTests", dependencies: ["XQCore", "xq", .product(name: "MCP", package: "swift-sdk")]),
+        .testTarget(name: "XQCoreTests", dependencies: [
+            "XQCore", "xq",
+            .product(name: "Subprocess", package: "swift-subprocess"),
+            .product(name: "MCP", package: "swift-sdk"),
+        ]),
     ],
     swiftLanguageModes: [.v6]
 )

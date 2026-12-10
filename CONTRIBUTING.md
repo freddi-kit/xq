@@ -66,7 +66,9 @@ test uses a scratch `XQ_HOME` and fake simulators:
 - Tests of the command line (`CLIQueueTests`, `CLIConfigTests`, `CLITakeTests`, `CLISimTests`, `CLIRunTests`) use
   `CLI` (`Tests/XQCoreTests/CLIHarness.swift`). It runs the built `xq` as a child process, as a person or a script
   does, in a new scratch `XQ_HOME` with a fake simulators file, and without any `XQ_` variable from the environment.
-  `CLIBackground.swift` adds helpers for children that keep running while the test goes on (a waiter, a job).
+  Every child (an xq, a shell, a sleep) starts through `Background` (`CLIBackground.swift`), on swift-subprocess as
+  xq runs commands: its output goes to files, and its end is awaited with Swift concurrency, without holding a
+  thread. Foundation's `Process` is used only by the tests that talk to `xq mcp` over stdin and stdout.
 - `XQ_FAKE_SIMULATORS` names a JSON file shaped like the output of `xcrun simctl list devices available -j`. While
   it is set, xq lists the simulators in that file, and booting or shutting one down only changes that simulator's
   `state` in the file. `simctl` never runs. The file is locked (`<file>.lock`), since several xq processes may use

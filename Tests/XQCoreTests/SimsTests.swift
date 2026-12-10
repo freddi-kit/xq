@@ -145,7 +145,7 @@ import Testing
 
 /// Fake simulators (XQ_FAKE_SIMULATORS), set only for a child xq: listing, and shutting down an idle one without simctl
 @Suite(.serialized) struct FakeSimsTests {
-    @Test func idleShutdownOfAFakeSimulator() throws {
+    @Test func idleShutdownOfAFakeSimulator() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#)
         defer { cli.remove() }
         let pad = "BBBB1111-0000-0000-0000-000000000003"
@@ -153,7 +153,7 @@ import Testing
         // Unused since long ago (idle.json is where xq keeps when each simulator became unused)
         try Data(#"{"\#(pad)": "2026-01-01T00:00:00Z"}"#.utf8).write(to: cli.home.appendingPathComponent("idle.json"))
 
-        let idle = try cli.run(["sim", "idle"])
+        let idle = try await cli.run(["sim", "idle"])
         #expect(idle.status == 0, "\(idle.err)")
         #expect(idle.err.contains("shut down: iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111"), "\(idle.all)")
         #expect(!cli.booted(pad), "shut down in the file only")
@@ -163,21 +163,21 @@ import Testing
         }
 
         // Nothing more to shut down
-        let again = try cli.run(["sim", "idle"])
+        let again = try await cli.run(["sim", "idle"])
         #expect(again.status == 0 && !again.err.contains("shut down:"), "\(again.all)")
     }
 
     /// A missing or unreadable file lists no simulators, and nothing is borrowed from it
-    @Test func aMissingFileListsNothing() throws {
+    @Test func aMissingFileListsNothing() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         let missing = cli.home.appendingPathComponent("no-such-file.json").path
-        let list = try cli.run(["sim", "list"], env: ["XQ_FAKE_SIMULATORS": missing])
+        let list = try await cli.run(["sim", "list"], env: ["XQ_FAKE_SIMULATORS": missing])
         #expect(list.status == 0, "\(list.err)")
         #expect(!list.out.contains("iPhone 17e"), "\(list.out)")
 
         try Data("not json".utf8).write(to: cli.simsFile)
-        let broken = try cli.run(["sim", "take", "iPhone 17e", "--no-wait"])
+        let broken = try await cli.run(["sim", "take", "iPhone 17e", "--no-wait"])
         #expect(broken.status != 0 && broken.err.contains("no such simulator"), "\(broken.all)")
     }
 }

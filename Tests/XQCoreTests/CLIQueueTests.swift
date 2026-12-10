@@ -6,62 +6,48 @@ import Testing
 /// that stand in for a shell or an xq run, and xq runs that finish in the background
 enum QueueFixture {
     /// A process this test owns that sleeps until stopped: the owner of a turn, a loan or a job in the state
-    final class Sleeper {
-        let process = Process()
-        var pid: Int32 { process.processIdentifier }
+    final class Sleeper: Sendable {
+        let process: Background
+        var pid: Int32 { process.pid }
 
-        init() throws {
-            process.executableURL = URL(fileURLWithPath: "/bin/sleep")
-            process.arguments = ["60"]
-            process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
-            try process.run()
+        init() async throws {
+            let tmp = FileManager.default.temporaryDirectory
+            process = try await Background.launch("/bin/sleep", ["60"], env: [:], cwd: tmp, output: tmp)
         }
 
-        func stop() { QueueFixture.stop(process) }
+        func stop() {
+            process.stop()
+            process.remove()
+        }
     }
 
     /// A process that sleeps until stopped and is not a descendant of the test (its parent has exited), like a shell
     /// in another terminal: the test process is not above it
-    final class Stranger {
+    final class Stranger: Sendable {
         let pid: Int32
 
-        init() throws {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/bin/sh")
-            p.arguments = ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"]
-            let r = try Capture.run(p, seconds: 30)
-            pid = try #require(Int32(r.out.trimmingCharacters(in: .whitespacesAndNewlines)))
+        init() async throws {
+            let tmp = FileManager.default.temporaryDirectory
+            let sh = try await Background.launch("/bin/sh", ["-c", "/bin/sleep 60 </dev/null >/dev/null 2>&1 & echo $!"],
+                                                 env: [:], cwd: tmp, output: tmp)
+            defer { sh.remove() }
+            await sh.finish(seconds: 30)
+            pid = try #require(Int32(sh.out.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
 
         func stop() { kill(pid, SIGTERM) }
     }
 
-    /// An xq that runs in the background, so that the test can change the queue while it waits. It gets a thread of
-    /// its own: on a global queue it could wait for a free thread for many seconds while other tests block theirs
-    /// (seen on CI, with 3 cores), and the test would look at the queue before the xq is in it
-    final class Pending: @unchecked Sendable {
-        private let group = DispatchGroup()
-        private var result: CLI.Result?
+    /// An xq that runs in the background, so that the test can change the queue while it waits
+    final class Pending: Sendable {
+        private let task: Task<CLI.Result, any Error>
 
         init(_ cli: CLI, _ args: [String], env: [String: String] = [:], cwd: URL? = nil) {
-            group.enter()
-            Thread {
-                self.result = try? cli.run(args, env: env, cwd: cwd)
-                self.group.leave()
-            }.start()
+            task = Task { try await cli.run(args, env: env, cwd: cwd) }
         }
 
-        /// Its result once it has finished
-        func finish(seconds: Double = 30) throws -> CLI.Result {
-            if group.wait(timeout: .now() + seconds) == .timedOut { Issue.record("a background xq did not finish within \(seconds) s") }
-            return try #require(result)
-        }
-    }
-
-    static func stop(_ p: Process) {
-        if p.isRunning { p.terminate() }
-        p.waitUntilExit()
+        /// Its result once it has finished (cli.run fails the test if it runs past its time limit)
+        func finish() async throws -> CLI.Result { try await task.value }
     }
 
     /// The state of the scratch home, read in this process
@@ -89,22 +75,22 @@ enum QueueFixture {
     }
 
     /// The pid of a process that has exited
-    static func deadPid() throws -> Int32 {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
-        try p.run()
-        p.waitUntilExit()
-        return p.processIdentifier
+    static func deadPid() async throws -> Int32 {
+        let tmp = FileManager.default.temporaryDirectory
+        let p = try await Background.launch("/usr/bin/true", [], env: [:], cwd: tmp, output: tmp)
+        defer { p.remove() }
+        await p.finish()
+        return p.pid
     }
 
     /// Starts `xq run --label <label> -- sleep 30` in its own folder
-    static func job(_ cli: CLI, _ label: String) throws -> Process {
-        try cli.start(["run", "--label", label, "--", "sleep", "30"], cwd: folder(cli, label))
+    static func job(_ cli: CLI, _ label: String) async throws -> Background {
+        try await cli.background(["run", "--label", label, "--", "sleep", "30"], cwd: folder(cli, label))
     }
 
     /// Waits until the job is in the queue in this phase
-    static func until(_ cli: CLI, _ id: Int, is phase: Job.Phase) throws {
-        try cli.eventually("#\(id) is \(phase)") { state(cli).jobs.contains { $0.id == id && $0.phase == phase } }
+    static func until(_ cli: CLI, _ id: Int, is phase: Job.Phase) async throws {
+        try await cli.eventually("#\(id) is \(phase)") { state(cli).jobs.contains { $0.id == id && $0.phase == phase } }
     }
 
     /// A job written straight into the state, as an xq run would queue it
@@ -141,46 +127,46 @@ enum QueueFixture {
 
     // MARK: xq itself
 
-    @Test func versionHelpGuideAndUnknownCommands() throws {
+    @Test func versionHelpGuideAndUnknownCommands() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let version = try cli.run(["--version"])
+        let version = try await cli.run(["--version"])
         #expect(version.status == 0)
         #expect(version.out == XQVersion.current + "\n")
 
-        let help = try cli.run(["--help"])
+        let help = try await cli.run(["--help"])
         #expect(help.status == 0)
         #expect(help.out.hasPrefix("OVERVIEW: Queue xcodebuild and other heavy commands"))
         #expect(help.out.contains("XQ_POLICY and XQ_CONFIG"))
 
-        let guide = try cli.run(["guide"])
+        let guide = try await cli.run(["guide"])
         #expect(guide.status == 0)
         #expect(guide.out == AgentGuide.text + "\n")
 
-        let unknown = try cli.run(["no-such-command"])
+        let unknown = try await cli.run(["no-such-command"])
         #expect(unknown.status == 64)
         #expect(unknown.err.contains("no-such-command"))
         #expect(unknown.out.isEmpty)
     }
 
     /// Any command writes the default config when there is none
-    @Test func writesTheDefaultConfigWhenMissing() throws {
+    @Test func writesTheDefaultConfigWhenMissing() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         let config = cli.home.appendingPathComponent("config.json")
         try FileManager.default.removeItem(at: config)
-        #expect(try cli.run(["--version"]).status == 0)
+        #expect(try await cli.run(["--version"]).status == 0)
         let data = try Data(contentsOf: config)
         #expect(try JSONDecoder().decode(Config.self, from: data) == Config())
     }
 
     // MARK: status and history
 
-    @Test func statusOfAnEmptyQueue() throws {
+    @Test func statusOfAnEmptyQueue() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         for args in [["status"], ["st"]] {
-            let r = try cli.run(args)
+            let r = try await cli.run(args)
             #expect(r.status == 0)
             #expect(r.out.hasPrefix("Machine: "))
             #expect(r.out.contains("\nRunning: none\n"))
@@ -191,19 +177,19 @@ enum QueueFixture {
         }
     }
 
-    @Test func statusShowsRunningWaitingAndRecentJobs() throws {
+    @Test func statusShowsRunningWaitingAndRecentJobs() async throws {
         let cli = try CLI(config: F.agentConfig)
         defer { cli.remove() }
-        let done = try cli.run(["run", "--label", "Sketchbook", "--", "/usr/bin/true"], cwd: F.folder(cli, "Sketchbook"))
+        let done = try await cli.run(["run", "--label", "Sketchbook", "--", "/usr/bin/true"], cwd: F.folder(cli, "Sketchbook"))
         #expect(done.status == 0, "\(done.err)")
-        let first = try F.job(cli, "MyApp")
-        defer { F.stop(first) }
-        try F.until(cli, 2, is: .running)
-        let second = try F.job(cli, "Widgets")
-        defer { F.stop(second) }
-        try F.until(cli, 3, is: .waiting)
+        let first = try await F.job(cli, "MyApp")
+        defer { first.stop() }
+        try await F.until(cli, 2, is: .running)
+        let second = try await F.job(cli, "Widgets")
+        defer { second.stop() }
+        try await F.until(cli, 3, is: .waiting)
 
-        let r = try cli.run(["status"])
+        let r = try await cli.run(["status"])
         #expect(r.status == 0)
         #expect(r.out.contains("  policy: agent (an agent or a person admits each job beyond slots 1)"))
         #expect(r.out.contains("\nRunning:\n  #2 MyApp (MyApp)  "))
@@ -213,19 +199,19 @@ enum QueueFixture {
         #expect(r.out.contains("Recent:\n  #1 Sketchbook (Sketchbook)  succeeded  "))
     }
 
-    @Test func history() throws {
+    @Test func history() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let empty = try cli.run(["history"])
+        let empty = try await cli.run(["history"])
         #expect(empty.status == 0)
         #expect(empty.out.isEmpty)
         #expect(empty.err == "[xq] no history yet\n")
 
         let dir = try F.folder(cli, "MyApp")
-        #expect(try cli.run(["run", "--label", "MyApp ok", "--", "/usr/bin/true"], cwd: dir).status == 0)
-        #expect(try cli.run(["run", "--label", "MyApp broken", "--", "/usr/bin/false"], cwd: dir).status == 1)
+        #expect(try await cli.run(["run", "--label", "MyApp ok", "--", "/usr/bin/true"], cwd: dir).status == 0)
+        #expect(try await cli.run(["run", "--label", "MyApp broken", "--", "/usr/bin/false"], cwd: dir).status == 1)
 
-        let all = try cli.run(["history"])
+        let all = try await cli.run(["history"])
         #expect(all.status == 0)
         #expect(all.err.isEmpty)
         let lines = all.out.split(separator: "\n").map(String.init)
@@ -235,54 +221,54 @@ enum QueueFixture {
         #expect(lines.last?.hasPrefix("#2  ") == true && lines.last?.contains("  failed (1)  ") == true)
         #expect(lines.last?.contains("MyApp broken (MyApp)") == true)
 
-        let last = try cli.run(["history", "1"])
+        let last = try await cli.run(["history", "1"])
         #expect(last.out.split(separator: "\n").map(String.init) == [lines[1]])
     }
 
-    @Test func xcodeSaysWhichXcodeAndListsTheInstalledOnes() throws {
+    @Test func xcodeSaysWhichXcodeAndListsTheInstalledOnes() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let missing = try cli.run(["xcode", "--xcode", "/Users/u/NoXcode.app"])
+        let missing = try await cli.run(["xcode", "--xcode", "/Users/u/NoXcode.app"])
         #expect(missing.status == 0)
         #expect(missing.err.hasPrefix("[xq] no Xcode at --xcode path: /Users/u/NoXcode.app\n"))
         #expect(missing.out.hasPrefix("installed:"))
         #expect(!missing.out.contains("using:"))
 
-        let version = try cli.run(["xcode", "--xcode", "1.0"])
+        let version = try await cli.run(["xcode", "--xcode", "1.0"])
         #expect(version.err.hasPrefix("[xq] Xcode 1.0 from --xcode is not installed (installed: "))
 
         // Whatever this Mac has
-        let any = try cli.run(["xcode"])
+        let any = try await cli.run(["xcode"])
         #expect(any.status == 0)
         #expect(any.out.contains("installed:"))
     }
 
     // MARK: wait
 
-    @Test func waitOnAnEmptyQueueEndsAtOnce() throws {
+    @Test func waitOnAnEmptyQueueEndsAtOnce() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let r = try cli.run(["wait", "--settle", "0"])
+        let r = try await cli.run(["wait", "--settle", "0"])
         #expect(r.status == 0)
         #expect(r.out.isEmpty)
         #expect(r.err == "[xq] free (waited 0 sec)\n")
 
         // A number that names nothing is done already
-        let none = try cli.run(["wait", "#42"])
+        let none = try await cli.run(["wait", "#42"])
         #expect(none.status == 0)
         #expect(none.err == "[xq] free (waited 0 sec)\n")
     }
 
-    @Test func waitSaysWhatItWaitsForUntilItEnds() throws {
+    @Test func waitSaysWhatItWaitsForUntilItEnds() async throws {
         let cli = try CLI(config: F.agentConfig)
         defer { cli.remove() }
-        let first = try F.job(cli, "MyApp")
-        defer { F.stop(first) }
-        try F.until(cli, 1, is: .running)
-        let second = try F.job(cli, "Widgets")
-        defer { F.stop(second) }
-        try F.until(cli, 2, is: .waiting)
-        let owner = try F.Sleeper()
+        let first = try await F.job(cli, "MyApp")
+        defer { first.stop() }
+        try await F.until(cli, 1, is: .running)
+        let second = try await F.job(cli, "Widgets")
+        defer { second.stop() }
+        try await F.until(cli, 2, is: .waiting)
+        let owner = try await F.Sleeper()
         defer { owner.stop() }
         // A loan of someone else's
         try F.update(cli) { s in
@@ -294,216 +280,213 @@ enum QueueFixture {
         let running = F.Pending(cli, ["wait", "1"])
         let job = F.Pending(cli, ["wait", "2"])
         let loan = F.Pending(cli, ["wait", "3"])
-        Thread.sleep(forTimeInterval: 1)
-        F.stop(second)
-        F.stop(first)
+        try await Task.sleep(for: .seconds(1))
+        second.stop()
+        first.stop()
         try F.update(cli) { $0.leases.removeAll() }
 
-        let q = try queue.finish()
+        let q = try await queue.finish()
         #expect(q.status == 0)
         #expect(q.err.hasPrefix("[xq] waiting: #1 MyApp, 1 waiting\n"))
         #expect(q.err.contains("[xq] free (waited "))
-        let r = try running.finish()
+        let r = try await running.finish()
         #expect(r.status == 0)
         #expect(r.err.hasPrefix("[xq] waiting: #1 MyApp (running)\n"))
-        let j = try job.finish()
+        let j = try await job.finish()
         #expect(j.status == 0)
         #expect(j.err.hasPrefix("[xq] waiting: #2 Widgets (waiting)\n"))
         #expect(j.err.contains("[xq] free (waited "))
-        let l = try loan.finish()
+        let l = try await loan.finish()
         #expect(l.status == 0)
         #expect(l.err.hasPrefix("[xq] waiting: #3 Sketchbook (has iPhone 17e)\n"))
     }
 
     /// Inside a job, waiting for it (or for the whole queue, which waits for it) would never end
-    @Test func waitRefusesToWaitForItsOwnJob() throws {
+    @Test func waitRefusesToWaitForItsOwnJob() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let job = try F.job(cli, "MyApp")
-        defer { F.stop(job) }
-        try F.until(cli, 1, is: .running)
+        let job = try await F.job(cli, "MyApp")
+        defer { job.stop() }
+        try await F.until(cli, 1, is: .running)
 
-        let queue = try cli.run(["wait"], env: ["XQ_JOB_ID": "1"])
+        let queue = try await cli.run(["wait"], env: ["XQ_JOB_ID": "1"])
         #expect(queue.status == 1)
         #expect(queue.err == "[xq] inside #1 MyApp: waiting for the queue to empty would wait for this job too, which never "
                 + "ends while this runs (give the number of the job to wait for: xq wait <number>)\n")
-        let itself = try cli.run(["wait", "1"], env: ["XQ_JOB_ID": "1"])
+        let itself = try await cli.run(["wait", "1"], env: ["XQ_JOB_ID": "1"])
         #expect(itself.status == 1)
         #expect(itself.err == "[xq] inside #1 MyApp: waiting for it would wait for this job too, which never ends while this runs\n")
     }
 
     /// A job queued behind this shell's own job, waiting only for the slot that job holds
-    @Test func waitRefusesToWaitForAJobBehindItsOwn() throws {
+    @Test func waitRefusesToWaitForAJobBehindItsOwn() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "maxSlots": 1}"#)
         defer { cli.remove() }
-        let first = try F.Sleeper()
+        let first = try await F.Sleeper()
         defer { first.stop() }
-        let second = try F.Sleeper()
+        let second = try await F.Sleeper()
         defer { second.stop() }
         try F.update(cli) { s in
             s.jobs = [F.job(1, "MyApp", cwd: "/Users/u/MyApp", pid: first.pid, running: true),
                       F.job(2, "Widgets", cwd: "/Users/u/Widgets", pid: second.pid)]
             s.nextId = 3
         }
-        let r = try cli.run(["wait", "2"], env: ["XQ_JOB_ID": "1"])
+        let r = try await cli.run(["wait", "2"], env: ["XQ_JOB_ID": "1"])
         #expect(r.status == 1)
         #expect(r.err == "[xq] #2 waits for #1 MyApp, which this shell runs inside: waiting for it would never end while this runs\n")
     }
 
     /// A turn held by this shell (the test process) holds whatever runs under it
-    @Test func waitRefusesToWaitForTheTurnItRunsInside() throws {
+    @Test func waitRefusesToWaitForTheTurnItRunsInside() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         try F.update(cli) { s in
             s.jobs = [F.take(1, "MyApp in Xcode", owner: getpid())]
             s.nextId = 2
         }
-        let r = try cli.run(["wait"])
+        let r = try await cli.run(["wait"])
         #expect(r.status == 1)
         #expect(r.err.hasPrefix("[xq] inside #1 MyApp in Xcode: waiting for the queue to empty would wait for this turn too"))
     }
 
     /// A loan of this shell's, and a job that waits for it
-    @Test func waitRefusesToWaitForItsOwnLoan() throws {
+    @Test func waitRefusesToWaitForItsOwnLoan() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let wrapper = try F.Sleeper()
+        let wrapper = try await F.Sleeper()
         defer { wrapper.stop() }
         try F.update(cli) { s in
             s.leases = [Lease(udid: F.iPhone, name: "iPhone 17e", label: "Sketchbook", ownerPid: getpid(), id: 1, taker: getpid())]
             s.jobs = [F.job(2, "Widgets", cwd: "/Users/u/Widgets", pid: wrapper.pid, sims: [F.iPhone])]
             s.nextId = 3
         }
-        let loan = try cli.run(["wait", "1"])
+        let loan = try await cli.run(["wait", "1"])
         #expect(loan.status == 1)
         #expect(loan.err == "[xq] #1 Sketchbook is yours (this shell's, or named by XQ_JOB_ID): waiting for it would never end "
                 + "(return it with xq sim give 1)\n")
-        let job = try cli.run(["wait", "2"])
+        let job = try await cli.run(["wait", "2"])
         #expect(job.status == 1)
         #expect(job.err == "[xq] #2 waits for a simulator loan this shell holds: waiting for it would never end while this runs\n")
     }
 
     /// An agent's turn above this shell: it may be this one's, so waiting for the queue or for it is refused
-    @Test func waitRefusesToWaitForAnAgentsTurnAboveIt() throws {
+    @Test func waitRefusesToWaitForAnAgentsTurnAboveIt() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         try F.update(cli) { s in
             s.jobs = [F.take(1, "agent work", owner: getpid(), agent: true)]
             s.nextId = 2
         }
-        let queue = try cli.run(["wait"])
+        let queue = try await cli.run(["wait"])
         #expect(queue.status == 1)
         #expect(queue.err == "[xq] #1 agent work is an agent's turn held above this shell, and the queue waits until it is "
                 + "given back. If it is yours, give it back first (the MCP tool give); otherwise wait for one job: xq wait <number>\n")
-        let turn = try cli.run(["wait", "1"])
+        let turn = try await cli.run(["wait", "1"])
         #expect(turn.status == 1)
         #expect(turn.err.hasPrefix("[xq] #1 agent work is an agent's turn held above this shell, and it is held until it is given back."))
     }
 
     // MARK: cancel
 
-    @Test func cancelStopsARunningJob() throws {
+    @Test func cancelStopsARunningJob() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let job = try F.job(cli, "MyApp")
-        defer { F.stop(job) }
-        try F.until(cli, 1, is: .running)
+        let job = try await F.job(cli, "MyApp")
+        defer { job.stop() }
+        try await F.until(cli, 1, is: .running)
         // The command must have started before the signal is forwarded to it
-        try cli.eventually("the command runs") { F.state(cli).jobs.first?.childPid != nil }
+        try await cli.eventually("the command runs") { F.state(cli).jobs.first?.childPid != nil }
 
-        let r = try cli.run(["cancel", "#1"])
+        let r = try await cli.run(["cancel", "#1"])
         #expect(r.status == 0)
         #expect(r.err == "[xq] asked #1 MyApp to stop\n")
-        job.waitUntilExit()
-        #expect(job.terminationStatus != 0)
+        #expect(await job.finish() != 0)
         #expect(F.state(cli).jobs.isEmpty)
         #expect(F.state(cli).history.map(\.id) == [1])
     }
 
-    @Test func cancelKillsTheCommandOfAJob() throws {
+    @Test func cancelKillsTheCommandOfAJob() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let job = try F.job(cli, "MyApp")
-        defer { F.stop(job) }
-        try F.until(cli, 1, is: .running)
-        try cli.eventually("the command runs") { F.state(cli).jobs.first?.childPid != nil }
+        let job = try await F.job(cli, "MyApp")
+        defer { job.stop() }
+        try await F.until(cli, 1, is: .running)
+        try await cli.eventually("the command runs") { F.state(cli).jobs.first?.childPid != nil }
 
-        let r = try cli.run(["cancel", "1", "--kill"])
+        let r = try await cli.run(["cancel", "1", "--kill"])
         #expect(r.status == 0)
         #expect(r.err == "[xq] killed the command of #1\n")
-        job.waitUntilExit()
-        #expect(job.terminationStatus == 128 + SIGKILL)
+        #expect(await job.finish() == 128 + SIGKILL)
         #expect(F.state(cli).jobs.isEmpty)
     }
 
     /// A waiting xq run withdraws its job when it is cancelled
-    @Test func cancelWithdrawsAWaitingJob() throws {
+    @Test func cancelWithdrawsAWaitingJob() async throws {
         let cli = try CLI(config: F.agentConfig)
         defer { cli.remove() }
-        let first = try F.job(cli, "MyApp")
-        defer { F.stop(first) }
-        try F.until(cli, 1, is: .running)
-        let second = try F.job(cli, "Widgets")
-        defer { F.stop(second) }
-        try F.until(cli, 2, is: .waiting)
+        let first = try await F.job(cli, "MyApp")
+        defer { first.stop() }
+        try await F.until(cli, 1, is: .running)
+        let second = try await F.job(cli, "Widgets")
+        defer { second.stop() }
+        try await F.until(cli, 2, is: .waiting)
 
-        let r = try cli.run(["cancel", "2"])
+        let r = try await cli.run(["cancel", "2"])
         #expect(r.status == 0)
         #expect(r.err == "[xq] asked #2 Widgets to stop\n")
-        second.waitUntilExit()
-        #expect(second.terminationStatus == 128 + SIGTERM)
+        #expect(await second.finish() == 128 + SIGTERM)
         #expect(F.state(cli).jobs.map(\.id) == [1])
         #expect(F.state(cli).history.last.map { $0.id == 2 && $0.status == nil } == true)
     }
 
-    @Test func cancelTakesBackATurn() throws {
+    @Test func cancelTakesBackATurn() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let owner = try F.Sleeper()
+        let owner = try await F.Sleeper()
         defer { owner.stop() }
         try F.update(cli) { s in
             s.jobs = [F.take(1, "MyApp in Xcode", owner: owner.pid)]
             s.nextId = 2
         }
-        let r = try cli.run(["cancel", "1"])
+        let r = try await cli.run(["cancel", "1"])
         #expect(r.status == 0)
         #expect(r.err == "[xq] took back #1 MyApp in Xcode\n")
         #expect(F.state(cli).jobs.isEmpty)
         #expect(owner.process.isRunning, "nothing is signalled")
     }
 
-    @Test func cancelExplainsNumbersThatAreNotJobs() throws {
+    @Test func cancelExplainsNumbersThatAreNotJobs() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let missing = try cli.run(["cancel", "99"])
+        let missing = try await cli.run(["cancel", "99"])
         #expect(missing.status == 1)
         #expect(missing.err == "[xq] #99 is not in the queue (see xq status)\n")
 
-        let bad = try cli.run(["cancel", "MyApp"])
+        let bad = try await cli.run(["cancel", "MyApp"])
         #expect(bad.status == 64)
 
-        #expect(try cli.run(["run", "--label", "MyApp", "--", "/usr/bin/true"]).status == 0)
-        let ended = try cli.run(["cancel", "1"])
+        #expect(try await cli.run(["run", "--label", "MyApp", "--", "/usr/bin/true"]).status == 0)
+        let ended = try await cli.run(["cancel", "1"])
         #expect(ended.status == 1)
         #expect(ended.err == "[xq] #1 MyApp has already ended: succeeded (see xq history)\n")
 
-        let owner = try F.Sleeper()
+        let owner = try await F.Sleeper()
         defer { owner.stop() }
         try F.update(cli) { s in
             s.leases = [Lease(udid: F.iPhone, name: "iPhone 17e", label: "Sketchbook", ownerPid: owner.pid, id: 2)]
             s.nextId = 3
         }
-        let loan = try cli.run(["cancel", "2"])
+        let loan = try await cli.run(["cancel", "2"])
         #expect(loan.status == 1)
         #expect(loan.err == "[xq] #2 is the loan of the simulator iPhone 17e to Sketchbook, not a job "
                 + "(return it with xq sim give 2 or sim_give)\n")
     }
 
     /// A job whose xq run is gone is removed, and nothing is signalled
-    @Test func cancelRemovesAJobWhoseXqRunIsGone() throws {
+    @Test func cancelRemovesAJobWhoseXqRunIsGone() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let dead = try F.deadPid()
+        let dead = try await F.deadPid()
         try F.update(cli) { s in
             s.jobs = [F.job(1, "MyApp", cwd: "/Users/u/MyApp", pid: dead, running: true)]
             s.nextId = 2
@@ -512,7 +495,7 @@ enum QueueFixture {
             if F.state(cli).jobs.isEmpty {
                 try F.update(cli) { $0.jobs = [F.job(1, "MyApp", cwd: "/Users/u/MyApp", pid: dead, running: true)] }
             }
-            let r = try cli.run(args)
+            let r = try await cli.run(args)
             #expect(r.status == 1)
             #expect(r.err == "[xq] #1 MyApp: its xq run (pid \(dead)) is gone. Nothing was signalled; the job was removed from the queue.\n")
             #expect(F.state(cli).jobs.isEmpty)
@@ -522,87 +505,87 @@ enum QueueFixture {
 
     // MARK: front, admit, hold, release
 
-    @Test func steerWaitingJobs() throws {
+    @Test func steerWaitingJobs() async throws {
         let cli = try CLI(config: F.agentConfig)
         defer { cli.remove() }
-        let first = try F.job(cli, "MyApp")
-        defer { F.stop(first) }
-        try F.until(cli, 1, is: .running)
-        let second = try F.job(cli, "Widgets")
-        defer { F.stop(second) }
-        try F.until(cli, 2, is: .waiting)
-        let third = try F.job(cli, "Sketchbook")
-        defer { F.stop(third) }
-        try F.until(cli, 3, is: .waiting)
+        let first = try await F.job(cli, "MyApp")
+        defer { first.stop() }
+        try await F.until(cli, 1, is: .running)
+        let second = try await F.job(cli, "Widgets")
+        defer { second.stop() }
+        try await F.until(cli, 2, is: .waiting)
+        let third = try await F.job(cli, "Sketchbook")
+        defer { third.stop() }
+        try await F.until(cli, 3, is: .waiting)
 
-        let front = try cli.run(["front", "3"])
+        let front = try await cli.run(["front", "3"])
         #expect(front.status == 0)
         #expect(front.err == "[xq] moved #3 Sketchbook to the front of the queue (place 1 of 2)\n")
         #expect(F.state(cli).waiting.map(\.id) == [3, 2])
 
-        let hold = try cli.run(["hold", "2", "--reason", "after the release build"])
+        let hold = try await cli.run(["hold", "2", "--reason", "after the release build"])
         #expect(hold.status == 0)
         #expect(hold.err == "[xq] held #2 Widgets: after the release build (place 2 of 2)\n")
         #expect(F.state(cli).jobs.first { $0.id == 2 }?.decision?.by == "xq hold")
 
-        let blank = try cli.run(["hold", "2", "--reason", "  "])
+        let blank = try await cli.run(["hold", "2", "--reason", "  "])
         #expect(blank.status == 1)
         #expect(blank.err == "[xq] give a reason for the hold (it is shown to whoever waits)\n")
 
-        let release = try cli.run(["release", "2"])
+        let release = try await cli.run(["release", "2"])
         #expect(release.status == 0)
         #expect(release.err == "[xq] released #2 Widgets: the policy decides again (place 2 of 2)\n")
         #expect(F.state(cli).jobs.first { $0.id == 2 }?.decision == nil)
 
-        let again = try cli.run(["release", "2"])
+        let again = try await cli.run(["release", "2"])
         #expect(again.status == 1)
         #expect(again.err == "[xq] #2 is neither admitted nor held\n")
 
         for args in [["front", "1"], ["admit", "1"], ["hold", "1", "--reason", "later"], ["release", "1"]] {
-            let running = try cli.run(args)
+            let running = try await cli.run(args)
             #expect(running.status == 1, "\(args)")
             #expect(running.err == "[xq] #1 is already running\n", "\(args)")
         }
         for args in [["front", "99"], ["admit", "99"], ["hold", "99", "--reason", "later"], ["release", "99"]] {
-            let missing = try cli.run(args)
+            let missing = try await cli.run(args)
             #expect(missing.status == 1, "\(args)")
             #expect(missing.err == "[xq] #99 is not in the queue (see xq status)\n", "\(args)")
         }
 
-        let admit = try cli.run(["admit", "3", "--reason", "a small one"])
+        let admit = try await cli.run(["admit", "3", "--reason", "a small one"])
         #expect(admit.status == 0)
         #expect(admit.err == "[xq] admitted #3 Sketchbook: it starts when its turn comes, without the room check (place 1 of 2)\n")
         let decision = F.state(cli).jobs.first { $0.id == 3 }?.decision
         #expect(decision?.kind == .admit && decision?.reason == "a small one" && decision?.by == "xq admit")
-        try F.until(cli, 3, is: .running)
+        try await F.until(cli, 3, is: .running)
         #expect(F.state(cli).jobs.first { $0.id == 3 }?.policy == "agent (admitted)")
     }
 
     /// Where the state cannot be written, xq says so and stops
-    @Test func aStateThatCannotBeWrittenStopsXq() throws {
+    @Test func aStateThatCannotBeWrittenStopsXq() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: cli.home.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.home.path) }
-        let r = try cli.run(["run", "--label", "MyApp", "--", "/usr/bin/true"])
+        let r = try await cli.run(["run", "--label", "MyApp", "--", "/usr/bin/true"])
         #expect(r.status == 2)
         #expect(r.err.hasPrefix("[xq] cannot write the state: cannot open lock file: "))
     }
 
     /// An admit would not start a job whose simulator is lent to someone else, so it is refused
-    @Test func admitIsRefusedWhileTheSimulatorIsLent() throws {
+    @Test func admitIsRefusedWhileTheSimulatorIsLent() async throws {
         let cli = try CLI(config: F.agentConfig)
         defer { cli.remove() }
-        let owner = try F.Sleeper()
+        let owner = try await F.Sleeper()
         defer { owner.stop() }
-        let wrapper = try F.Sleeper()
+        let wrapper = try await F.Sleeper()
         defer { wrapper.stop() }
         try F.update(cli) { s in
             s.leases = [Lease(udid: F.iPhone, name: "iPhone 17e", label: "Sketchbook", ownerPid: owner.pid, id: 1)]
             s.jobs = [F.job(2, "Widgets", cwd: "/Users/u/Widgets", pid: wrapper.pid, sims: [F.iPhone])]
             s.nextId = 3
         }
-        let r = try cli.run(["admit", "2"])
+        let r = try await cli.run(["admit", "2"])
         #expect(r.status == 1)
         #expect(r.err == "[xq] #2 Widgets uses iPhone 17e, which is lent to #1 Sketchbook. Admit it once the simulator is free "
                 + "(see xq sim list).\n")

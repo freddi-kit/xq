@@ -12,104 +12,104 @@ import Testing
     /// Prints the simulators the job was given
     static let printSims = ["/bin/sh", "-c", #"echo "udid=$XQ_SIM_UDID udids=$XQ_SIM_UDIDS""#]
 
-    @Test func runsTheCommandAndPassesItsExitStatusThrough() throws {
+    @Test func runsTheCommandAndPassesItsExitStatusThrough() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let ok = try cli.run(["run", "--no-auto-sim", "--", "/usr/bin/true"])
+        let ok = try await cli.run(["run", "--no-auto-sim", "--", "/usr/bin/true"])
         #expect(ok.status == 0, "\(ok.err)")
         #expect(ok.err.contains("#1 true: starting"))
         #expect(ok.err.contains("#1 true: done"))
 
-        let seven = try cli.run(["run", "-l", "MyApp", "--no-auto-sim", "--no-nice", "--cores", "2", "--mem", "8GB", "--",
+        let seven = try await cli.run(["run", "-l", "MyApp", "--no-auto-sim", "--no-nice", "--cores", "2", "--mem", "8GB", "--",
                                  "/bin/sh", "-c", "echo out; exit 7"])
         #expect(seven.status == 7)
         #expect(seven.out == "out\n")
         #expect(seven.err.contains("#2 MyApp: done"))
 
         // Without "--": the command starts at the first word that is not an option
-        let bare = try cli.run(["run", "--no-auto-sim", "false"])
+        let bare = try await cli.run(["run", "--no-auto-sim", "false"])
         #expect(bare.status == 1)
 
         // The job's own number and the Xcode are in its environment; the job leaves the queue when it ends
-        let env = try cli.run(["run", "--no-auto-sim", "--", "/bin/sh", "-c", #"echo "$XQ_JOB_ID $DEVELOPER_DIR""#])
+        let env = try await cli.run(["run", "--no-auto-sim", "--", "/bin/sh", "-c", #"echo "$XQ_JOB_ID $DEVELOPER_DIR""#])
         #expect(env.status == 0)
         #expect(env.out.hasPrefix("4 /"))
         #expect(cli.state().jobs.isEmpty)
         #expect(cli.state().history.count == 4)
     }
 
-    @Test func labelsComeFromTheCommand() throws {
+    @Test func labelsComeFromTheCommand() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let r = try cli.run(["run", "--no-auto-sim", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "-scheme", "MyApp", "build"])
+        let r = try await cli.run(["run", "--no-auto-sim", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "-scheme", "MyApp", "build"])
         #expect(r.status == 0)
         #expect(r.err.contains("#1 sh MyApp build: starting"))
     }
 
-    @Test func refusesWrongArguments() throws {
+    @Test func refusesWrongArguments() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let missing = try cli.run(["run"])
+        let missing = try await cli.run(["run"])
         #expect(missing.status == 64)
         #expect(missing.err.contains("no command to run (xq run [options] -- <command>)"))
-        let empty = try cli.run(["run", "--"])
+        let empty = try await cli.run(["run", "--"])
         #expect(empty.status == 64)
-        let typo = try cli.run(["run", "--lable", "MyApp", "make"])
+        let typo = try await cli.run(["run", "--lable", "MyApp", "make"])
         #expect(typo.status == 64)
         #expect(typo.err.contains("unknown option --lable before the command"))
-        let cores = try cli.run(["run", "--cores", "0", "--", "/usr/bin/true"])
+        let cores = try await cli.run(["run", "--cores", "0", "--", "/usr/bin/true"])
         #expect(cores.status == 64)
         #expect(cores.err.contains("--cores must be a positive number"))
-        let mem = try cli.run(["run", "--mem", "lots", "--", "/usr/bin/true"])
+        let mem = try await cli.run(["run", "--mem", "lots", "--", "/usr/bin/true"])
         #expect(mem.status == 64)
         #expect(mem.err.contains("--mem must be a number of GB: lots"))
-        let xcode = try cli.run(["run", "--xcode", "/Applications/NoSuchXcode.app", "--no-auto-sim", "--", "/usr/bin/true"])
+        let xcode = try await cli.run(["run", "--xcode", "/Applications/NoSuchXcode.app", "--no-auto-sim", "--", "/usr/bin/true"])
         #expect(xcode.status == 3)
         #expect(cli.state().jobs.isEmpty && cli.state().history.isEmpty)
     }
 
-    @Test func helpShowsTheUsage() throws {
+    @Test func helpShowsTheUsage() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         for args in [["run", "--help"], ["run", "-h"]] {
-            let help = try cli.run(args)
+            let help = try await cli.run(args)
             #expect(help.status == 0)
             #expect(help.out.contains("xq run [options] -- <command>"))
             #expect(help.out.contains("note simUnknown:"))
             #expect(help.out.contains("--no-auto-sim"))
         }
         // After "--", --help belongs to the command
-        let passed = try cli.run(["run", "--no-auto-sim", "--", "/bin/echo", "--help"])
+        let passed = try await cli.run(["run", "--no-auto-sim", "--", "/bin/echo", "--help"])
         #expect(passed.out == "--help\n")
     }
 
-    @Test func notesWhenItCannotTellTheSimulators() throws {
+    @Test func notesWhenItCannotTellTheSimulators() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let script = try cli.run(["run", "--", "/usr/bin/true"])
+        let script = try await cli.run(["run", "--", "/usr/bin/true"])
         #expect(script.status == 0)
         #expect(script.err.contains("#1 true: note simUnknown: true is not xcodebuild, so xq cannot tell which simulators it uses and borrows none."))
         #expect(script.err.contains("--no-auto-sim hides this note"))
 
-        let tests = try cli.run(["run", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "test"])
+        let tests = try await cli.run(["run", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "test"])
         #expect(tests.err.contains("note simUnknown: xcodebuild runs tests without -destination"))
         // A build without -destination uses no simulator
-        let build = try cli.run(["run", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "build"])
+        let build = try await cli.run(["run", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "build"])
         #expect(!build.err.contains("note "))
 
-        let unmatched = try cli.run(["run", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "-destination",
+        let unmatched = try await cli.run(["run", "--", "/bin/sh", "-c", "exit 0", "xcodebuild", "-destination",
                                      "platform=iOS Simulator,name=iPhone 1", "test"])
         #expect(unmatched.err.contains("note simUnknown: no simulator of this Mac matches -destination platform=iOS Simulator,name=iPhone 1"))
 
-        let quiet = try cli.run(["run", "--no-auto-sim", "--", "/usr/bin/true"])
+        let quiet = try await cli.run(["run", "--no-auto-sim", "--", "/usr/bin/true"])
         #expect(quiet.status == 0)
         #expect(!quiet.err.contains("note "))
     }
 
-    @Test func simBorrowsByNameAndBootsIt() throws {
+    @Test func simBorrowsByNameAndBootsIt() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let r = try cli.run(["run", "--sim", "iPhone 17e", "-l", "MyApp tests", "--"] + Self.printSims)
+        let r = try await cli.run(["run", "--sim", "iPhone 17e", "-l", "MyApp tests", "--"] + Self.printSims)
         #expect(r.status == 0, "\(r.err)")
         #expect(r.out == "udid=\(Self.phone) udids=\(Self.phone)\n")
         #expect(r.err.contains("#1 MyApp tests: booting iPhone 17e"))
@@ -120,10 +120,10 @@ import Testing
         #expect(cli.state().leases.isEmpty)
     }
 
-    @Test func simTakesUDIDsAndPrefixesWithoutBooting() throws {
+    @Test func simTakesUDIDsAndPrefixesWithoutBooting() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let r = try cli.run(["run", "--sim", "AAAA2222", "--sim", Self.pad, "--sim", "aaaa2222", "--no-boot", "--"] + Self.printSims)
+        let r = try await cli.run(["run", "--sim", "AAAA2222", "--sim", Self.pad, "--sim", "aaaa2222", "--no-boot", "--"] + Self.printSims)
         #expect(r.status == 0, "\(r.err)")
         #expect(r.out == "udid=\(Self.oldPhone) udids=\(Self.oldPhone),\(Self.pad)\n")
         #expect(!r.err.contains("booting"))
@@ -131,10 +131,10 @@ import Testing
         #expect(!cli.booted(Self.oldPhone))
     }
 
-    @Test func simAllBorrowsEveryOneButBootsNone() throws {
+    @Test func simAllBorrowsEveryOneButBootsNone() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "neverUse": ["\#(Self.pad)"]}"#)
         defer { cli.remove() }
-        let r = try cli.run(["run", "--sim", "all", "--"] + Self.printSims)
+        let r = try await cli.run(["run", "--sim", "all", "--"] + Self.printSims)
         #expect(r.status == 0, "\(r.err)")
         #expect(r.err.contains("all 2 simulators"))
         #expect(!r.err.contains("booting"))
@@ -142,63 +142,63 @@ import Testing
         #expect(!cli.booted(Self.phone))
     }
 
-    @Test func simRefusesUnknownAndNeverLentOnes() throws {
+    @Test func simRefusesUnknownAndNeverLentOnes() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "neverUse": ["\#(Self.pad)"]}"#)
         defer { cli.remove() }
-        let unknown = try cli.run(["run", "--sim", "iPhone 1", "--", "/usr/bin/true"])
+        let unknown = try await cli.run(["run", "--sim", "iPhone 1", "--", "/usr/bin/true"])
         #expect(unknown.status == 2)
         #expect(unknown.err.contains("no such simulator: iPhone 1 (see xq sim list)"))
-        let never = try cli.run(["run", "--sim", "BBBB1111", "--", "/usr/bin/true"])
+        let never = try await cli.run(["run", "--sim", "BBBB1111", "--", "/usr/bin/true"])
         #expect(never.status == 1)
         #expect(never.err.contains("iPad Pro 11-inch (M5) (BBBB1111) is never lent (neverUse in the config)"))
         #expect(cli.state().jobs.isEmpty)
     }
 
-    @Test func destinationNamesTheSimulatorsToBorrow() throws {
+    @Test func destinationNamesTheSimulatorsToBorrow() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "neverUse": ["\#(Self.pad)"]}"#)
         defer { cli.remove() }
-        let byName = try cli.run(["run", "--no-boot", "--"] + Self.printSims
+        let byName = try await cli.run(["run", "--no-boot", "--"] + Self.printSims
                                  + ["xcodebuild", "-destination", "platform=iOS Simulator,name=iPhone 17e,OS=26.2", "test"])
         #expect(byName.status == 0, "\(byName.err)")
         #expect(byName.out == "udid=\(Self.oldPhone) udids=\(Self.oldPhone)\n")
         #expect(byName.err.contains("#1 sh test: borrows iPhone 17e from -destination (--no-auto-sim borrows none)"))
 
-        let byId = try cli.run(["run", "--no-boot", "--"] + Self.printSims
+        let byId = try await cli.run(["run", "--no-boot", "--"] + Self.printSims
                                + ["xcodebuild", "-destination=platform=iOS Simulator,id=\(Self.phone)", "test"])
         #expect(byId.out == "udid=\(Self.phone) udids=\(Self.phone)\n")
 
-        let never = try cli.run(["run", "--"] + Self.printSims
+        let never = try await cli.run(["run", "--"] + Self.printSims
                                 + ["xcodebuild", "-destination", "platform=iOS Simulator,id=\(Self.pad)", "test"])
         #expect(never.status == 0)
         #expect(never.out == "udid= udids=\n")
         #expect(never.err.contains("note simNeverLent: iPad Pro 11-inch (M5) (BBBB1111) in -destination is never lent (neverUse in the config), so it is not borrowed"))
 
-        let off = try cli.run(["run", "--no-auto-sim", "--"] + Self.printSims
+        let off = try await cli.run(["run", "--no-auto-sim", "--"] + Self.printSims
                               + ["xcodebuild", "-destination", "platform=iOS Simulator,name=iPhone 17e", "test"])
         #expect(off.out == "udid= udids=\n")
         #expect(!off.err.contains("borrows"))
     }
 
-    @Test func waitsForASimulatorLentToSomeoneElse() throws {
+    @Test func waitsForASimulatorLentToSomeoneElse() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         // Lent to another shell (which has exited; the loan has no owner, so it lasts its minutes)
-        let take = try cli.shell(#""$XQ" sim take AAAA1111 -l Widgets --no-boot --no-wait"#)
+        let take = try await cli.shell(#""$XQ" sim take AAAA1111 -l Widgets --no-boot --no-wait"#)
         #expect(take.status == 0, "\(take.err)")
-        let job = try cli.background(["run", "--sim", "AAAA1111", "--no-boot", "-l", "MyApp tests", "--"] + Self.printSims)
+        let job = try await cli.background(["run", "--sim", "AAAA1111", "--no-boot", "-l", "MyApp tests", "--"] + Self.printSims)
         defer { job.stop() }
-        try cli.eventually("the job waits for it") { job.err.contains("#2 MyApp tests: waiting (place 1 of 1): simulator iPhone 17e is lent to #1 Widgets") }
+        try await cli.eventually("the job waits for it") { job.err.contains("#2 MyApp tests: waiting (place 1 of 1): simulator iPhone 17e is lent to #1 Widgets") }
         #expect(job.err.contains("#2 MyApp tests: note simLent: iPhone 17e is lent to #1 Widgets, so the job waits for it. "
                                  + "If that loan is yours, run inside it (XQ_JOB_ID=1 xq run ...) or give it back (xq sim give 1)"))
-        #expect(try cli.run(["sim", "give", "1"]).status == 0)
-        #expect(job.finish() == 0, "\(job.err)")
+        #expect(try await cli.run(["sim", "give", "1"]).status == 0)
+        #expect(await job.finish() == 0, "\(job.err)")
         #expect(job.out == "udid=\(Self.phone) udids=\(Self.phone)\n")
     }
 
-    @Test func aLoanOfThisShellIsTheJobsAsItIs() throws {
+    @Test func aLoanOfThisShellIsTheJobsAsItIs() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let r = try cli.shell(#"""
+        let r = try await cli.shell(#"""
             "$XQ" sim take AAAA1111 -l Widgets --owner $$ --no-boot --no-wait > /dev/null || exit 9
             "$XQ" run --sim AAAA1111 -l MyApp -- /bin/sh -c 'echo "udid=$XQ_SIM_UDID"'
             "$XQ" run -l Sketchbook -- /bin/sh -c 'echo "udid=$XQ_SIM_UDID"' xcodebuild -destination "platform=iOS Simulator,name=iPhone 17e" test
@@ -210,7 +210,7 @@ import Testing
         #expect(!r.err.contains("waiting"))
     }
 
-    @Test func insideAJobItRunsAtOnce() throws {
+    @Test func insideAJobItRunsAtOnce() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         let script = #"""
@@ -220,7 +220,7 @@ import Testing
             "$XQ" sim take BBBB1111 --owner $$ --no-wait > /dev/null || exit 6
             "$XQ" run --sim BBBB1111 -- /bin/sh -c 'exit 3'
             """#
-        let r = try cli.run(["run", "--sim", "AAAA1111", "--no-boot", "-l", "Outer", "--", "/bin/sh", "-c", script],
+        let r = try await cli.run(["run", "--sim", "AAAA1111", "--no-boot", "-l", "Outer", "--", "/bin/sh", "-c", script],
                             env: ["XQ": cli.xq])
         #expect(r.status == 3, "\(r.err)")
         #expect(r.out == "inner 1\n")
@@ -234,10 +234,10 @@ import Testing
         #expect(cli.state().jobs.isEmpty)
     }
 
-    @Test func insideATakeItRunsAtOnceWithTheTakesSimulators() throws {
+    @Test func insideATakeItRunsAtOnceWithTheTakesSimulators() async throws {
         let cli = try CLI()
         defer { cli.remove() }
-        let r = try cli.shell(#"""
+        let r = try await cli.shell(#"""
             "$XQ" take -l "MyApp in Xcode" --sim AAAA1111 --no-boot > /dev/null || exit 9
             "$XQ" run -- /bin/sh -c 'echo "first $XQ_JOB_ID $XQ_SIM_UDIDS"'
             "$XQ" run --sim AAAA2222 -- /usr/bin/true
@@ -261,7 +261,7 @@ import Testing
         #expect(cli.state().jobs.isEmpty)
     }
 
-    @Test func anAgentsTurnIsEnteredOnlyWithItsNumber() throws {
+    @Test func anAgentsTurnIsEnteredOnlyWithItsNumber() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "slots": 2}"#)
         defer { cli.remove() }
         // An agent's turn (the MCP tool take) held by this test's process, with the iPhone
@@ -274,113 +274,113 @@ import Testing
             s.jobs.append(take)
             s.leases.append(Lease(udid: Self.phone, name: "iPhone 17e", label: take.label, jobId: take.id))
         }
-        let outside = try cli.run(["run", "--no-auto-sim", "--", "/usr/bin/true"], cwd: try cli.folder("Widgets"))
+        let outside = try await cli.run(["run", "--no-auto-sim", "--", "/usr/bin/true"], cwd: try cli.folder("Widgets"))
         #expect(outside.status == 0, "\(outside.err)")
         #expect(outside.err.contains("#1 agent work is an agent's turn held above this shell; this job waits in the queue. "
                                      + "If that turn is yours, run inside it with XQ_JOB_ID=1 xq run ..."))
         #expect(outside.err.contains("#2 true: starting"))
 
-        let inside = try cli.run(["run", "--"] + Self.printSims, env: ["XQ_JOB_ID": "1"])
+        let inside = try await cli.run(["run", "--"] + Self.printSims, env: ["XQ_JOB_ID": "1"])
         #expect(inside.status == 0, "\(inside.err)")
         #expect(inside.out == "udid=\(Self.phone) udids=\(Self.phone)\n")
         #expect(inside.err.contains("inside #1 agent work, running without waiting"))
         #expect(cli.state().jobs.first { $0.id == 1 }?.inside == [])
     }
 
-    @Test func waitsBehindAJobForTheSameProject() throws {
+    @Test func waitsBehindAJobForTheSameProject() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         let app = try cli.folder("MyApp")
-        let first = try cli.background(["run", "-l", "First", "--no-auto-sim", "--", "/bin/sleep", "30"], cwd: app)
+        let first = try await cli.background(["run", "-l", "First", "--no-auto-sim", "--", "/bin/sleep", "30"], cwd: app)
         defer { first.stop() }
-        try cli.eventually("the first runs") { cli.state().running.map(\.id) == [1] }
-        let second = try cli.background(["run", "-l", "Second", "--no-auto-sim", "--", "/bin/echo", "second"], cwd: app)
+        try await cli.eventually("the first runs") { cli.state().running.map(\.id) == [1] }
+        let second = try await cli.background(["run", "-l", "Second", "--no-auto-sim", "--", "/bin/echo", "second"], cwd: app)
         defer { second.stop() }
-        try cli.eventually("the second waits") {
+        try await cli.eventually("the second waits") {
             second.err.contains("#2 Second: waiting (place 1 of 1): #1 First for the same project is running")
         }
         // --front goes before the second
-        let third = try cli.background(["run", "-l", "Third", "--front", "--no-auto-sim", "--", "/bin/echo", "third"], cwd: app)
+        let third = try await cli.background(["run", "-l", "Third", "--front", "--no-auto-sim", "--", "/bin/echo", "third"], cwd: app)
         defer { third.stop() }
-        try cli.eventually("the third is first in line") { cli.state().waiting.map(\.id) == [3, 2] }
-        try cli.eventually("the third says so") { third.err.contains("#3 Third: waiting (place 1 of 2): #1 First for the same project is running") }
-        try cli.eventually("the second waits behind the third") { second.err.contains("#3 Third (MyApp) is waiting ahead") }
+        try await cli.eventually("the third is first in line") { cli.state().waiting.map(\.id) == [3, 2] }
+        try await cli.eventually("the third says so") { third.err.contains("#3 Third: waiting (place 1 of 2): #1 First for the same project is running") }
+        try await cli.eventually("the second waits behind the third") { second.err.contains("#3 Third (MyApp) is waiting ahead") }
 
         // Ctrl-C while waiting withdraws the job
         second.signal(SIGINT)
-        #expect(second.finish() == 128 + SIGINT)
+        #expect(await second.finish() == 128 + SIGINT)
         #expect(second.err.contains("withdrew #2"))
         #expect(second.out.isEmpty)
         #expect(cli.state().waiting.map(\.id) == [3])
 
         // The first ends (SIGTERM goes to its command): the third runs
         first.signal(SIGTERM)
-        #expect(first.finish() == 128 + SIGTERM)
+        #expect(await first.finish() == 128 + SIGTERM)
         #expect(first.err.contains("#1 First: done"))
-        #expect(third.finish() == 0, "\(third.err)")
+        #expect(await third.finish() == 0, "\(third.err)")
         #expect(third.out == "third\n")
     }
 
-    @Test func cancelOrRemovalWithdrawsAWaitingJob() throws {
+    @Test func cancelOrRemovalWithdrawsAWaitingJob() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         let app = try cli.folder("MyApp")
-        let first = try cli.background(["run", "-l", "First", "--no-auto-sim", "--", "/bin/sleep", "30"], cwd: app)
+        let first = try await cli.background(["run", "-l", "First", "--no-auto-sim", "--", "/bin/sleep", "30"], cwd: app)
         defer { first.stop() }
-        try cli.eventually("the first runs") { cli.state().running.map(\.id) == [1] }
+        try await cli.eventually("the first runs") { cli.state().running.map(\.id) == [1] }
 
-        let second = try cli.background(["run", "-l", "Second", "--no-auto-sim", "--", "/bin/echo", "second"], cwd: app)
+        let second = try await cli.background(["run", "-l", "Second", "--no-auto-sim", "--", "/bin/echo", "second"], cwd: app)
         defer { second.stop() }
-        try cli.eventually("the second waits") { cli.state().waiting.map(\.id) == [2] }
-        let cancel = try cli.run(["cancel", "2"])
+        try await cli.eventually("the second waits") { cli.state().waiting.map(\.id) == [2] }
+        let cancel = try await cli.run(["cancel", "2"])
         #expect(cancel.status == 0, "\(cancel.err)")
-        #expect(second.finish() == 128 + SIGTERM)
+        #expect(await second.finish() == 128 + SIGTERM)
         #expect(second.err.contains("withdrew #2"))
 
         // Taken out of the queue by someone else (an older xq, the menu): it stops
-        let third = try cli.background(["run", "-l", "Third", "--no-auto-sim", "--", "/bin/echo", "third"], cwd: app)
+        let third = try await cli.background(["run", "-l", "Third", "--no-auto-sim", "--", "/bin/echo", "third"], cwd: app)
         defer { third.stop() }
-        try cli.eventually("the third waits") { third.err.contains("#3 Third: waiting") }
+        try await cli.eventually("the third waits") { third.err.contains("#3 Third: waiting") }
         try cli.edit { s in s.jobs.removeAll { $0.id == 3 } }
-        #expect(third.finish() == 130)
+        #expect(await third.finish() == 130)
         #expect(third.err.contains("#3 was withdrawn"))
         #expect(third.out.isEmpty)
     }
 
-    @Test func borrowsASimulatorTheCommandTurnsOutToUse() throws {
+    @Test func borrowsASimulatorTheCommandTurnsOutToUse() async throws {
         let cli = try CLI()
         defer { cli.remove() }
         // A shell whose arguments name simctl and a simulator, as a script that runs simctl does. xq looks every 5 s
-        let job = try cli.background(["run", "-l", "MyApp UI tests", "--", "/bin/sh", "-c", "sleep 30; exit 0", "simctl", "boot", Self.oldPhone])
+        let job = try await cli.background(["run", "-l", "MyApp UI tests", "--", "/bin/sh", "-c", "sleep 30; exit 0", "simctl", "boot", Self.oldPhone])
         defer { job.stop() }
-        try cli.eventually("the job borrows it") {
+        try await cli.eventually("the job borrows it") {
             job.err.contains("#1 MyApp UI tests: note simFound: iPhone 17e is used by simctl in this job, so it is borrowed now, for the rest of the job")
         }
         #expect(cli.state().jobs.first { $0.id == 1 }?.sims == [Self.oldPhone])
         #expect(cli.state().leases.contains { $0.udid == Self.oldPhone && $0.jobId == 1 })
         // Its usage is measured too
-        try cli.eventually("its usage is measured") { cli.state().jobs.first { $0.id == 1 }?.usage != nil }
+        try await cli.eventually("its usage is measured") { cli.state().jobs.first { $0.id == 1 }?.usage != nil }
     }
 
-    @Test func soloRunsAlone() throws {
+    @Test func soloRunsAlone() async throws {
         let cli = try CLI(config: #"{"watch": ["no-such-process"], "slots": 2}"#)
         defer { cli.remove() }
         // Two jobs of different projects run at once with two slots
-        let a = try cli.background(["run", "-l", "MyApp", "--no-auto-sim", "--", "/bin/sleep", "30"], cwd: try cli.folder("MyApp"))
+        let a = try await cli.background(["run", "-l", "MyApp", "--no-auto-sim", "--", "/bin/sleep", "30"], cwd: try cli.folder("MyApp"))
         defer { a.stop() }
-        try cli.eventually("MyApp runs") { cli.state().running.count == 1 }
-        let b = try cli.run(["run", "-l", "Widgets", "--no-auto-sim", "--", "/usr/bin/true"], cwd: try cli.folder("Widgets"))
+        try await cli.eventually("MyApp runs") { cli.state().running.count == 1 }
+        let b = try await cli.run(["run", "-l", "Widgets", "--no-auto-sim", "--", "/usr/bin/true"], cwd: try cli.folder("Widgets"))
         #expect(b.status == 0)
         #expect(!b.err.contains("waiting"))
 
         // A solo job waits until nothing else runs
-        let solo = try cli.background(["run", "-l", "Archive", "--solo", "--no-auto-sim", "--", "/bin/echo", "archived"],
+        let solo = try await cli.background(["run", "-l", "Archive", "--solo", "--no-auto-sim", "--", "/bin/echo", "archived"],
                                       cwd: try cli.folder("Sketchbook"))
         defer { solo.stop() }
-        try cli.eventually("the solo job waits") { solo.err.contains("#3 Archive: waiting (place 1 of 1)") }
+        try await cli.eventually("the solo job waits") { solo.err.contains("#3 Archive: waiting (place 1 of 1)") }
         #expect(cli.state().jobs.first { $0.id == 3 }?.solo == true)
         a.stop()
-        #expect(solo.finish() == 0, "\(solo.err)")
+        #expect(await solo.finish() == 0, "\(solo.err)")
         #expect(solo.out == "archived\n")
     }
 }
