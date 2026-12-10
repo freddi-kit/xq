@@ -79,6 +79,27 @@ xq config path         # the path of your config file in use
 
 Unknown keys are kept. Put your own keys under `"policyOptions"` for policy scripts to read.
 
+### Seeing the config in use
+
+The menu bar's **Settings** button (next to **Quit**) opens the **xq Settings** window. It names the config file in
+use and its path, and says when `xq config use` or `XQ_CONFIG` chose it. **Open** opens the file in its app (or
+shows it in the Finder when no app opens `.json`), and **Finder** shows it in the Finder.
+
+Below is every key, in the same groups as [Keys](#keys), with its value, its default and its meaning. A value that
+differs from the default is orange, with a dot. Gray words stand for values xq works out itself: `automatic`,
+`learned`, `core count`, `no limit`. Keys that xq does not know (a typo, or a key of another version) are listed
+under **Not known to xq**: xq ignores them.
+
+The window is read only: change the values in the file. While it is open it reads the file again every 2 s. Like the
+rest of the menu bar app, it shows your own settings (when a project's `.xq/config.json` applies where the app was
+started, the window says so). On the command line, `xq config` shows the same, with the project's keys laid over
+them.
+
+<p align="center">
+  <img src="images/settings-light.png" width="400" alt="The xq Settings window for the config default in ~/.xq/config.json, with Open and Finder buttons, and a table of keys with value, default and meaning, grouped Queue, Size of a job, Built-in policies and Simulators. slots 2, policy agent, watch with uitest.sh, idleShutdownMinutes 5 and maxBootedSimulators 3 are marked in orange; the unknown key colour is listed under Not known to xq">
+  <img src="images/settings-dark.png" width="400" alt="The same Settings window in dark mode">
+</p>
+
 ### State: `~/Library/Application Support/xq/`
 
 | File | What it is |

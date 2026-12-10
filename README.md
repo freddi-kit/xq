@@ -18,6 +18,7 @@ each simulator to one job at a time and shuts down the ones nobody uses.
 
 - **`xq`** is a command-line tool: wait for a turn, borrow simulators, see what is going on.
 - **`xq-menu`** is a menu bar app: the same status at a glance, plus a way to stop jobs, reorder the queue and switch policies.
+  Its **Settings** button lists the config in use, key by key ([Configuration](docs/configuration.md#seeing-the-config-in-use)).
 
 ## Features
 

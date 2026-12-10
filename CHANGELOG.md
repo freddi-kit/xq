@@ -22,6 +22,11 @@ All notable changes to this project are listed here. The format follows
 - The config key `idleShutdownWhileWaiting` (default `true`).
 - `xq status`, `xq sim list`, `xq sim idle` and the menu bar show the countdown for a loan whose job waits:
   `lent to #7 shots (ends in 50 min), shutdown in 2 min while its job waits`.
+- **A Settings window in the menu bar app.** The menu's **Settings** button (next to **Quit**) opens a read-only
+  window that names the config file in use and its path, with **Open** and **Finder**, and lists every key with its
+  value, default and meaning, in the groups of docs/configuration.md. Values that differ from the default are orange;
+  keys xq does not know (a typo, or a key of another version) are listed apart, since xq ignores them. The window
+  follows the file while it is open. `xq-menu --render-settings image.png [--dark]` renders it to an image.
 
 ### Fixed
 - The menu no longer runs off the bottom of the screen when it holds many jobs or simulators: its sections scroll,

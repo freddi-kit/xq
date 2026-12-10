@@ -12,21 +12,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Stay out of the Dock (menu bar only)
         NSApp.setActivationPolicy(.accessory)
-        // xq-menu --render image.png [--dark]: render the menu contents to an image and exit (for checking the look)
+        // xq-menu --render image.png [--dark]: render the menu contents to an image and exit (for checking the look).
+        // --render-settings renders the Settings window's contents instead
         let args = CommandLine.arguments
+        let dark = args.contains("--dark")
         if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
             let url = URL(fileURLWithPath: args[i + 1])
-            let dark = args.contains("--dark")
             Task { @MainActor in
                 await Self.render(to: url, dark: dark)
+                exit(0)
+            }
+        } else if let i = args.firstIndex(of: "--render-settings"), i + 1 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                Self.write(SettingsView(rendering: true).frame(width: 860), to: url, dark: dark)
                 exit(0)
             }
         }
     }
 
-    @MainActor static func render(to url: URL, dark: Bool) async {
-        let model = MenuModel(snapshot: await Snapshot.take())
-        let content = MenuContent(model: model)
+    /// Renders a view to a PNG file (twice the size, on the window background)
+    @MainActor static func write(_ view: some View, to url: URL, dark: Bool) {
+        let content = view
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, dark ? .dark : .light)
         NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -34,6 +41,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         r.scale = 2
         guard let cg = r.cgImage else { return }
         try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    @MainActor static func render(to url: URL, dark: Bool) async {
+        write(MenuContent(model: MenuModel(snapshot: await Snapshot.take())), to: url, dark: dark)
     }
 }
 
@@ -98,11 +109,16 @@ final class MenuModel {
         timer?.tolerance = 1
         // The menu's window becomes key when it opens and resigns when it closes
         let nc = NotificationCenter.default
-        observers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setOpen(true) }
+        // (not the Settings window's)
+        observers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] n in
+            // Delivered on the main queue
+            nonisolated(unsafe) let window = n.object
+            MainActor.assumeIsolated { if !SettingsWindow.owns(window) { self?.setOpen(true) } }
         })
-        observers.append(nc.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.setOpen(false) }
+        observers.append(nc.addObserver(forName: NSWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] n in
+            // Delivered on the main queue
+            nonisolated(unsafe) let window = n.object
+            MainActor.assumeIsolated { if !SettingsWindow.owns(window) { self?.setOpen(false) } }
         })
     }
 
@@ -357,6 +373,7 @@ struct MenuContent: View {
                 HStack {
                     Text("Same as `xq status`").font(.caption).foregroundStyle(.secondary)
                     Spacer()
+                    Button("Settings") { SettingsWindow.show() }.buttonStyle(PillButtonStyle())
                     Button("Quit") { NSApp.terminate(nil) }.buttonStyle(PillButtonStyle())
                 }
                 .padding(.horizontal, 14)
