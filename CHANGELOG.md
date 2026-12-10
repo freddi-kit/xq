@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
 ### Changed
 - **Booting a simulator for a loan asks the policy.** `xq sim take` and the MCP tool `sim_take` lent a free
   simulator and booted it without looking at the machine. Lending a booted one still needs no room, but booting a
@@ -16,6 +18,9 @@ All notable changes to this project are listed here. The format follows
   `xq policy list`) now say that it admits each simulator to boot for a loan too. The wait says why, for example
   `booting it waits for room: waiting for an agent to admit it (xq admit 13, or the MCP tool admit)`, and
   `sim_take` gives the reason's kind in `blocker.kind`.
+- The Claude Code plugin's skill `use-xq` matches xq as it is now: a short list of the essentials before the guide is
+  read, with simulator waits that need an admit under the `agent` policy, `sim_take` / `sim_give`, and `sim_limit`
+  among the settings that change things for everyone.
 
 ### Added
 - **`maxBootedSimulators`: at most this many simulators booted at once.** Beyond it, booting one for a loan
