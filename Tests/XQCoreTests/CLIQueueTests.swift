@@ -276,29 +276,29 @@ enum QueueFixture {
             s.nextId = 4
         }
 
-        let queue = F.Pending(cli, ["wait", "--settle", "0"])
-        let running = F.Pending(cli, ["wait", "1"])
-        let job = F.Pending(cli, ["wait", "2"])
-        let loan = F.Pending(cli, ["wait", "3"])
-        try await Task.sleep(for: .seconds(1))
+        let queue = try await cli.background(["wait", "--settle", "0"])
+        let running = try await cli.background(["wait", "1"])
+        let job = try await cli.background(["wait", "2"])
+        let loan = try await cli.background(["wait", "3"])
+        defer { for b in [queue, running, job, loan] { b.stop() } }
+        // Each has said what it waits for before anything ends (a fixed pause was too short on a slow CI runner)
+        try await cli.eventually("every wait has said what it waits for") {
+            [queue, running, job, loan].allSatisfy { $0.err.contains("[xq] waiting: ") }
+        }
         second.stop()
         first.stop()
         try F.update(cli) { $0.leases.removeAll() }
 
-        let q = try await queue.finish()
-        #expect(q.status == 0)
-        #expect(q.err.hasPrefix("[xq] waiting: #1 MyApp, 1 waiting\n"))
-        #expect(q.err.contains("[xq] free (waited "))
-        let r = try await running.finish()
-        #expect(r.status == 0)
-        #expect(r.err.hasPrefix("[xq] waiting: #1 MyApp (running)\n"))
-        let j = try await job.finish()
-        #expect(j.status == 0)
-        #expect(j.err.hasPrefix("[xq] waiting: #2 Widgets (waiting)\n"))
-        #expect(j.err.contains("[xq] free (waited "))
-        let l = try await loan.finish()
-        #expect(l.status == 0)
-        #expect(l.err.hasPrefix("[xq] waiting: #3 Sketchbook (has iPhone 17e)\n"))
+        #expect(await queue.finish() == 0)
+        #expect(queue.err.hasPrefix("[xq] waiting: #1 MyApp, 1 waiting\n"))
+        #expect(queue.err.contains("[xq] free (waited "))
+        #expect(await running.finish() == 0)
+        #expect(running.err.hasPrefix("[xq] waiting: #1 MyApp (running)\n"))
+        #expect(await job.finish() == 0)
+        #expect(job.err.hasPrefix("[xq] waiting: #2 Widgets (waiting)\n"))
+        #expect(job.err.contains("[xq] free (waited "))
+        #expect(await loan.finish() == 0)
+        #expect(loan.err.hasPrefix("[xq] waiting: #3 Sketchbook (has iPhone 17e)\n"))
     }
 
     /// Inside a job, waiting for it (or for the whole queue, which waits for it) would never end
