@@ -5,6 +5,10 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- The menu no longer runs off the bottom of the screen when it holds many jobs or simulators: its sections scroll,
+  and the header and the footer stay in view.
+
 ## [0.6.0] - 2026-12-10
 
 ### Changed
