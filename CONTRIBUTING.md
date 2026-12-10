@@ -16,8 +16,9 @@ debug build from `.build/debug/` with `XQ_HOME` set (below).
 
 Requirements: Xcode 26 or later (Swift 6.2), on a macOS that runs Xcode 26. The built tools run on macOS 14 or later.
 
-CI (`.github/workflows/ci.yml`) runs `swift build` and `swift test` on GitHub's standard `macos-26` runner for every
-pull request and every push to `main`. When a release is published, `.github/workflows/release.yml` builds the Apple
+CI (`.github/workflows/ci.yml`) runs `swift build` and `swift test` with `--enable-code-coverage` on GitHub's
+standard `macos-26` runner for every pull request and every push to `main`, then `python3 scripts/coverage.py --min 93`.
+When a release is published, `.github/workflows/release.yml` builds the Apple
 silicon binaries on the same runner and attaches `xq-<version>-macos-arm64.tar.gz` and its `.sha256` to the release.
 The tag must match `XQVersion.current` in `Sources/XQCore/Version.swift`. Run the workflow by hand to get the same
 archive as an artifact without touching a release.
@@ -43,9 +44,33 @@ xq logs to Apple's unified logging, subsystem `io.github.freddi-kit.xq`. Use `xq
 `--category` for one category) or Console.app. Debug entries are only recorded while someone streams them, or after
 the `sudo log config` command in `xq help log`. See [Debugging](docs/how-it-works.md#debugging).
 
-The unit tests log to `io.github.freddi-kit.xq.tests`, so their fake jobs never show up in `xq log`. Tests that
-need the state file run inside `Store.$home.withValue(folder)`, which points the state and the settings at a scratch
-folder for that task only (like `XQ_HOME`, but without changing other tests).
+The unit tests log to `io.github.freddi-kit.xq.tests`, so their fake jobs never show up in `xq log`.
+
+## Tests
+
+```sh
+swift test                                 # 237 tests in 43 suites, about 40 s
+swift test --enable-code-coverage
+scripts/coverage.py                        # line coverage per target and per file, as a Markdown table
+scripts/coverage.py --min 93               # also fail (exit 1) when the total is below 93 %
+```
+
+The coverage counts `Sources/XQCore` and `Sources/xq`. `Sources/XQMenu` is not linked into the tests, so it is left
+out. CI fails when the total drops below 93 %, and puts the table in the job summary.
+
+**Tests never touch the real state or a real simulator.** Other terminals and agents on the Mac use them. Every
+test uses a scratch `XQ_HOME` and fake simulators:
+
+- Tests of XQCore that need the state file run inside `Store.$home.withValue(folder)`, which points the state and
+  the settings at a scratch folder for that task only (like `XQ_HOME`, but without changing other tests).
+- Tests of the command line (`CLIQueueTests`, `CLIConfigTests`, `CLITakeTests`, `CLISimTests`, `CLIRunTests`) use
+  `CLI` (`Tests/XQCoreTests/CLIHarness.swift`). It runs the built `xq` as a child process, as a person or a script
+  does, in a new scratch `XQ_HOME` with a fake simulators file, and without any `XQ_` variable from the environment.
+  `CLIBackground.swift` adds helpers for children that keep running while the test goes on (a waiter, a job).
+- `XQ_FAKE_SIMULATORS` names a JSON file shaped like the output of `xcrun simctl list devices available -j`. While
+  it is set, xq lists the simulators in that file, and booting or shutting one down only changes that simulator's
+  `state` in the file. `simctl` never runs. The file is locked (`<file>.lock`), since several xq processes may use
+  it at once. It also helps with demos, for example screenshots of the menu.
 
 ## Layout
 
@@ -54,7 +79,7 @@ folder for that task only (like `XQ_HOME`, but without changing other tests).
 | `Sources/XQCore/` | Everything that is not UI. The model and the state file (`Model`, `Store`), where settings and policy scripts are found (`Settings`), the queue rules (`Scheduler`, `Planner`), policies (`Policy`), admit, hold, front, cancel and manual leases (`Control`), the MCP server of `xq mcp` and its tools (`MCPServer`), the process table (`Procs`), machine measurements (`Resources`), simulators (`Sims`), Xcode selection (`Xcode`), what `xq status` shows (`Snapshot`) and the loggers (`Log`) |
 | `Sources/xq/` | The command-line tool, one file per group of subcommands (swift-argument-parser) |
 | `Sources/XQMenu/` | The SwiftUI menu bar app |
-| `Tests/XQCoreTests/` | Unit tests for XQCore |
+| `Tests/XQCoreTests/` | Tests for XQCore, and for the `xq` command through `CLI` (`CLIHarness.swift`) |
 | `policies/` | Bundled policy scripts (installed to `share/xq/policies` next to `bin`, by Homebrew or by `install.sh`) |
 | `docs/` | User documentation |
 
