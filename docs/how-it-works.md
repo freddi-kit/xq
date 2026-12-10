@@ -334,7 +334,8 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   What was already running when the simulator was last given back (a lease ended, or the job that borrowed it ended)
   was left by whoever held it, and does not count: an app left open, or a helper such as `idb_companion` that stays
   for each simulator. What started after that, or while xq never lent the simulator, does. A process named in `watch`
-  (an `xcodebuild` outside xq) counts whenever it started.
+  (an `xcodebuild` outside xq) counts whenever it started. An `idb_companion` never counts, whenever it started, unless
+  `idleShutdownIgnoresIdb` is `false`.
 
   - it is not listed in `keepBooted`.
 

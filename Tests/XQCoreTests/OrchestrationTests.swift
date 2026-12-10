@@ -351,10 +351,11 @@ import Testing
 
     /// The same goes for processes outside the simulator that name it: a helper such as idb_companion that was already
     /// running when the simulator was given back does not keep it booted, one started later does, and an xcodebuild
-    /// (a watched process) always does
+    /// (a watched process) always does. With idleShutdownIgnoresIdb (the default), no idb_companion keeps it booted
     @Test func helpersLeftByTheHolderDoNotKeepItBooted() {
         var c = Config()
         c.idleShutdownMinutes = 3
+        c.idleShutdownIgnoresIdb = false
         let t0 = Date()
         func idb(_ pid: Int32, for udid: String, startedAgo: Int) -> Proc {
             Proc(pid: pid, ppid: 1, args: "/opt/homebrew/bin/idb_companion --udid \(udid) --grpc-domain-sock /tmp/idb/\(udid)_companion.sock",
@@ -371,6 +372,15 @@ import Testing
         _ = Scheduler.idleSims(&s, sims: four, procs: procs, config: c, now: t0)
         #expect(Set(s.simIdleSince.keys) == ["AAA"], "only AAA has nothing but a helper left by its holder")
         #expect(Scheduler.idleSims(&s, sims: four, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA"])
+
+        // On by default: idb_companion never counts, whenever it started and whether or not xq lent the simulator
+        #expect(Config().idleShutdownIgnoresIdb)
+        c.idleShutdownIgnoresIdb = true
+        var s2 = State()
+        s2.simReturned = s.simReturned
+        _ = Scheduler.idleSims(&s2, sims: four, procs: procs, config: c, now: t0)
+        #expect(Scheduler.idleSims(&s2, sims: four, procs: procs, config: c, now: t0.addingTimeInterval(180)).map(\.udid) == ["AAA", "BBB", "EEE"],
+                "the xcodebuild on CCC still counts")
     }
 
     /// Store.update notes when a simulator is given back, whatever gave it back: a lease removed, or a job that named it ending

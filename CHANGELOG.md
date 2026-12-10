@@ -13,6 +13,11 @@ All notable changes to this project are listed here. The format follows
   given back, or if xq never lent the simulator. A process named in `watch` (an `xcodebuild` outside xq) still
   counts whenever it started.
 
+### Added
+- `idleShutdownIgnoresIdb` in the config (default `true`): idle shutdown ignores every `idb_companion`, whenever it
+  started and whether or not xq lent the simulator, since idb leaves one running for each simulator it has touched.
+  With `false`, an `idb_companion` counts like any other process that names the simulator (see above).
+
 ## [0.4.1] - 2026-12-09
 
 ### Changed

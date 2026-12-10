@@ -91,16 +91,16 @@ xq writes its log to Apple's unified logging, not to a file. See [Debugging](how
 
 ### Queue
 
-| Key | Meaning | Default |
+| Key | Default | Meaning |
 |---|---|---|
-| `slots` | Jobs that may always run at once. A watched program outside xq counts as one | `1` |
-| `maxSlots` | Upper limit on jobs at once (for the built-in policies). When it is reached, `xq status` says `no room for one more: 2 of at most 2 jobs at once are running` | automatic |
-| `policy` | Decides whether one more job fits beyond `slots`: `cores`, `sims`, `agent` (an agent or a person admits each job, see [the `agent` policy](policies.md#the-agent-policy)), the name of a policy script, or a path to a `.js` file (see [policies](policies.md#finding-a-policy)). `XQ_POLICY` overrides it | `cores` |
-| `policyOptions` | Free-form options for policy scripts (`ctx.config.policyOptions`) | none |
-| `agentTimeoutSeconds` | With the `agent` policy: after this many seconds without an admit or a hold, the built-in `cores` rule decides for the job. `0` waits for an agent forever | `0` |
-| `exclusiveDerivedData` | `true`: a DerivedData folder (the `-derivedDataPath`, or without one the folder the job was started in) is used by one job at a time. Only two `xcodebuild test-without-building` jobs, which only read the build products, may share it. `false`: test jobs may share it with each other too. A test job is an `xcodebuild` whose only actions are `test`, `test-without-building` or both, or any other command run with `--sim` (for example a UI test script such as `scripts/uitest.sh`). `xcodebuild build` stays a build even with `--sim`. A build still gets the folder to itself: a test waits for a build, and a build waits for tests. The same goes for an `xcodebuild` outside xq with the same `-derivedDataPath`. On by default because two tests that build first (`xcodebuild test`, or scripts that run `build-for-testing` first) can collide on Xcode's build database when they build at the same moment | `true` |
-| `nice` | `nice` value for commands (0 for none; `xq run --no-nice` per job) | `10` |
-| `watch` | Process names that count as busy when they run outside xq. Script names work too (e.g. `uitest.sh`), which also keeps jobs out of the gaps between a script's steps | `["xcodebuild"]` |
+| `slots` | `1` | Jobs that may always run at once. A watched program outside xq counts as one |
+| `maxSlots` | automatic | Upper limit on jobs at once (for the built-in policies). When it is reached, `xq status` says `no room for one more: 2 of at most 2 jobs at once are running` |
+| `policy` | `cores` | Decides whether one more job fits beyond `slots`: `cores`, `sims`, `agent` (an agent or a person admits each job, see [the `agent` policy](policies.md#the-agent-policy)), the name of a policy script, or a path to a `.js` file (see [policies](policies.md#finding-a-policy)). `XQ_POLICY` overrides it |
+| `policyOptions` | none | Free-form options for policy scripts (`ctx.config.policyOptions`) |
+| `agentTimeoutSeconds` | `0` | With the `agent` policy: after this many seconds without an admit or a hold, the built-in `cores` rule decides for the job. `0` waits for an agent forever |
+| `exclusiveDerivedData` | `true` | `true`: a DerivedData folder (the `-derivedDataPath`, or without one the folder the job was started in) is used by one job at a time. Only two `xcodebuild test-without-building` jobs, which only read the build products, may share it. `false`: test jobs may share it with each other too. A test job is an `xcodebuild` whose only actions are `test`, `test-without-building` or both, or any other command run with `--sim` (for example a UI test script such as `scripts/uitest.sh`). `xcodebuild build` stays a build even with `--sim`. A build still gets the folder to itself: a test waits for a build, and a build waits for tests. The same goes for an `xcodebuild` outside xq with the same `-derivedDataPath`. On by default because two tests that build first (`xcodebuild test`, or scripts that run `build-for-testing` first) can collide on Xcode's build database when they build at the same moment |
+| `nice` | `10` | `nice` value for commands (0 for none; `xq run --no-nice` per job) |
+| `watch` | `["xcodebuild"]` | Process names that count as busy when they run outside xq. Script names work too (e.g. `uitest.sh`), which also keeps jobs out of the gaps between a script's steps |
 
 ### Size of a job
 
@@ -110,34 +110,35 @@ estimate averages the last 10 runs with the same label, then the same project, t
 runs, the measurements are blended with a guess from the machine size (half the cores, an eighth of the memory).
 `xq run --cores N --mem GB` overrides both.
 
-| Key | Meaning | Default |
+| Key | Default | Meaning |
 |---|---|---|
-| `jobCores` | CPU cores one job uses | learned |
-| `jobGB` | Memory one job uses, including its simulator (GB) | learned |
-| `reserveGB` | Memory to leave free for everything else (GB) | 10% of memory, at least 4 GB |
+| `jobCores` | learned | CPU cores one job uses |
+| `jobGB` | learned | Memory one job uses, including its simulator (GB) |
+| `reserveGB` | 10% of memory, at least 4 GB | Memory to leave free for everything else (GB) |
 
 ### Built-in policies
 
-| Key | Meaning | Default |
+| Key | Default | Meaning |
 |---|---|---|
-| `maxThermal` | Add a job only while the thermal state is at most this (0 nominal, 1 fair, 2 serious) | `1` |
-| `rampSeconds` | Add a job only this many seconds after the last one started, so its start-up load is visible first | `90` |
-| `cpuScope` | How free CPU is measured. `builds`: only cores used by builds and simulators (other apps are ignored). `machine`: the whole Mac, measured over 0.5 s | `builds` |
-| `coreLimit` | Cores that may be busy. Above the core count, it packs more in | core count |
-| `squeeze` | Add a job if any CPU is free at all, even less than one job's estimate (memory and heat are still checked) | `false` |
-| `discountOwnJobs` | With `cpuScope: machine`, subtract the cores used by xq's own jobs | `false` |
+| `maxThermal` | `1` | Add a job only while the thermal state is at most this (0 nominal, 1 fair, 2 serious) |
+| `rampSeconds` | `90` | Add a job only this many seconds after the last one started, so its start-up load is visible first |
+| `cpuScope` | `builds` | How free CPU is measured. `builds`: only cores used by builds and simulators (other apps are ignored). `machine`: the whole Mac, measured over 0.5 s |
+| `coreLimit` | core count | Cores that may be busy. Above the core count, it packs more in |
+| `squeeze` | `false` | Add a job if any CPU is free at all, even less than one job's estimate (memory and heat are still checked) |
+| `discountOwnJobs` | `false` | With `cpuScope: machine`, subtract the cores used by xq's own jobs |
 
 The one-minute load average is not used for decisions. Idle processes inside booted simulators inflate it. It can
 read 200 on a Mac whose CPU is half idle.
 
 ### Simulators
 
-| Key | Meaning | Default |
+| Key | Default | Meaning |
 |---|---|---|
-| `leaseMinutes` | Length of a lease from `xq sim take` or the MCP tool `sim_take`, and the time limit of a turn taken with `xq take` or the MCP tool `take` (minutes) | `60` |
-| `idleShutdownMinutes` | Shut down a simulator after it has been unused this long (0 to never) | `3` |
-| `neverUse` | UDIDs that are never lent out (compared without case). `xq status` shows them as `never lent`, `--sim`, `xq sim take` and `sim_take` refuse them, `xq run` does not borrow them from `-destination`, and `--sim all` leaves them out | `[]` |
-| `keepBooted` | UDIDs that are never shut down, not even by `xq sim tidy` | `[]` |
+| `leaseMinutes` | `60` | Length of a lease from `xq sim take` or the MCP tool `sim_take`, and the time limit of a turn taken with `xq take` or the MCP tool `take` (minutes) |
+| `idleShutdownMinutes` | `3` | Shut down a simulator after it has been unused this long (0 to never) |
+| `idleShutdownIgnoresIdb` | `true` | `true`: an `idb_companion` (idb's helper, which stays running for each simulator it has touched) never keeps a simulator booted. `false`: it counts like any other process with the simulator's UDID in its arguments, so only one started after the simulator was last given back keeps it booted (see [Idle shutdown](how-it-works.md#simulators)) |
+| `neverUse` | `[]` | UDIDs that are never lent out (compared without case). `xq status` shows them as `never lent`, `--sim`, `xq sim take` and `sim_take` refuse them, `xq run` does not borrow them from `-destination`, and `--sim all` leaves them out |
+| `keepBooted` | `[]` | UDIDs that are never shut down, not even by `xq sim tidy` |
 
 ## Environment variables
 
