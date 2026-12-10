@@ -200,33 +200,37 @@ import Testing
     }
 
     @Test func idleShutsDownSimulatorsUnusedForLong() async throws {
-        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#)
+        let lone = CLI.lonePad()
+        let pad = lone.udid, shown = "iPad Pro 11-inch (M5) (iOS 27.0) \(pad.prefix(8))"
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#, sims: [lone])
         defer { cli.remove() }
         // Unused from now on: it says how long is left
         let first = try await cli.run(["sim", "idle"])
         #expect(first.status == 0)
         #expect(!first.err.contains("shut down:"))
-        #expect(first.out.contains("iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111  booted, free, shutdown in"))
-        #expect(cli.booted(Self.pad))
+        #expect(first.out.contains("\(shown)  booted, free, shutdown in"))
+        #expect(cli.booted(pad))
 
-        try cli.edit { $0.simIdleSince[Self.pad] = Date().addingTimeInterval(-120) }
+        try cli.edit { $0.simIdleSince[pad] = Date().addingTimeInterval(-120) }
         let second = try await cli.run(["sim", "idle"])
         #expect(second.status == 0)
-        #expect(second.err.contains("shut down: iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111"))
+        #expect(second.err.contains("shut down: \(shown)"), "\(second.all)")
         #expect(second.out.isEmpty)
-        #expect(!cli.booted(Self.pad))
+        #expect(!cli.booted(pad))
         // The lease that held it while it shut down is gone
         #expect(cli.state().leases.isEmpty)
     }
 
     @Test func idleLeavesThemAloneWhenTurnedOff() async throws {
-        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 0}"#)
+        let lone = CLI.lonePad()
+        let pad = lone.udid
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 0}"#, sims: [lone])
         defer { cli.remove() }
-        try cli.edit { $0.simIdleSince[Self.pad] = Date().addingTimeInterval(-3600) }
+        try cli.edit { $0.simIdleSince[pad] = Date().addingTimeInterval(-3600) }
         let idle = try await cli.run(["sim", "idle"])
         #expect(idle.status == 0)
-        #expect(idle.out == "iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111  booted, free\n")
-        #expect(cli.booted(Self.pad))
+        #expect(idle.out == "iPad Pro 11-inch (M5) (iOS 27.0) \(pad.prefix(8))  booted, free\n")
+        #expect(cli.booted(pad))
     }
 
     @Test func tidyListsThenShutsDownWhatNobodyBorrowed() async throws {

@@ -146,16 +146,17 @@ import Testing
 /// Fake simulators (XQ_FAKE_SIMULATORS), set only for a child xq: listing, and shutting down an idle one without simctl
 @Suite(.serialized) struct FakeSimsTests {
     @Test func idleShutdownOfAFakeSimulator() async throws {
-        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#)
+        let lone = CLI.lonePad()
+        let pad = lone.udid
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#, sims: [lone])
         defer { cli.remove() }
-        let pad = "BBBB1111-0000-0000-0000-000000000003"
         #expect(cli.booted(pad))
         // Unused since long ago (idle.json is where xq keeps when each simulator became unused)
         try Data(#"{"\#(pad)": "2026-01-01T00:00:00Z"}"#.utf8).write(to: cli.home.appendingPathComponent("idle.json"))
 
         let idle = try await cli.run(["sim", "idle"])
         #expect(idle.status == 0, "\(idle.err)")
-        #expect(idle.err.contains("shut down: iPad Pro 11-inch (M5) (iOS 27.0) BBBB1111"), "\(idle.all)")
+        #expect(idle.err.contains("shut down: iPad Pro 11-inch (M5) (iOS 27.0) \(pad.prefix(8))"), "\(idle.all)")
         #expect(!cli.booted(pad), "shut down in the file only")
         #expect(!idle.out.contains(pad.prefix(8)), "no booted simulator is left to list")
         try Store.$home.withValue(cli.home) {

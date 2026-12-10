@@ -21,15 +21,23 @@ struct CLI {
     }
 
     /// The fake simulators of every CLI test: two iPhones (one on an older OS with the same name) and an iPad
-    static let fakeSims: [(udid: String, name: String, runtime: String, booted: Bool)] = [
+    static let fakeSims: [FakeSim] = [
         ("AAAA1111-0000-0000-0000-000000000001", "iPhone 17e", "com.apple.CoreSimulator.SimRuntime.iOS-27-0", false),
         ("AAAA2222-0000-0000-0000-000000000002", "iPhone 17e", "com.apple.CoreSimulator.SimRuntime.iOS-26-2", false),
         ("BBBB1111-0000-0000-0000-000000000003", "iPad Pro 11-inch (M5)", "com.apple.CoreSimulator.SimRuntime.iOS-27-0", true),
     ]
 
+    typealias FakeSim = (udid: String, name: String, runtime: String, booted: Bool)
+
+    /// A booted iPad with a UDID of its own, for tests of idle shutdown: xq counts a process whose arguments hold a
+    /// simulator's UDID as using it, and other tests running at the same time pass the shared UDIDs to their xq
+    static func lonePad() -> FakeSim {
+        (UUID().uuidString, "iPad Pro 11-inch (M5)", "com.apple.CoreSimulator.SimRuntime.iOS-27-0", true)
+    }
+
     /// A new scratch home. config: the contents of config.json (watch nothing, so that xcodebuild runs outside the
-    /// test do not count)
-    init(config: String = #"{"watch": ["no-such-process"]}"#) throws {
+    /// test do not count). sims: the fake simulators
+    init(config: String = #"{"watch": ["no-such-process"]}"#, sims: [FakeSim] = fakeSims) throws {
         let fm = FileManager.default
         home = fm.temporaryDirectory.appendingPathComponent("xq-cli-\(UUID().uuidString)")
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
@@ -37,7 +45,7 @@ struct CLI {
         try fm.createDirectory(at: output, withIntermediateDirectories: true)
         try Data(config.utf8).write(to: home.appendingPathComponent("config.json"))
         var devices: [String: [[String: Any]]] = [:]
-        for s in Self.fakeSims {
+        for s in sims {
             devices[s.runtime, default: []].append(["udid": s.udid, "name": s.name, "state": s.booted ? "Booted" : "Shutdown",
                                                      "isAvailable": true])
         }
