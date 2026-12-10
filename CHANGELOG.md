@@ -10,7 +10,9 @@ All notable changes to this project are listed here. The format follows
   would fight over the menu bar and the `PATH`, and says how to update (`brew upgrade freddi-kit/xq/xq`) or remove
   that one first. It finds it by Homebrew's `opt/xq/bin/xq-menu`, so the unrelated `xq` of homebrew-core does not
   count. It never writes over a link that Homebrew made, and `./uninstall.sh` keeps such links (for example with
-  `PREFIX=/opt/homebrew`); `./uninstall.sh` also says when a Homebrew xq is still there. The README no longer
+  `PREFIX=/opt/homebrew`); `./uninstall.sh` also says when a Homebrew xq is still there. `./uninstall.sh` removes
+  only what `./install.sh` put there: `bin/xq`, `bin/xq-menu` and `share/xq/policies`, and `share/xq` itself only
+  when nothing else is left in it. The README no longer
   suggests `PREFIX=/opt/homebrew ./install.sh`: to switch to Homebrew, run `./uninstall.sh`, then `brew install`.
 - A running `xq mcp` also notices a Homebrew upgrade, which installs into a new keg: it follows
   `<prefix>/opt/xq/bin/xq`, and asks to be restarted, as it already did after `./install.sh`.
