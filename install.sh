@@ -34,10 +34,11 @@ if command -v brew > /dev/null 2>&1 && [[ -e "$(brew --prefix)/opt/xq/bin/xq-men
   exit 1
 fi
 
-# Never write over a link that Homebrew made (PREFIX=/opt/homebrew with another formula's xq, for example)
-for b in xq xq-menu; do
-  if [[ -L "$BIN_DIR/$b" && "$(readlink "$BIN_DIR/$b")" == *"/Cellar/"* ]]; then
-    echo "$BIN_DIR/$b belongs to a Homebrew formula ($(readlink "$BIN_DIR/$b")). Use another PREFIX." >&2
+# Never write over a link that Homebrew made (PREFIX=/opt/homebrew with another formula's xq, for example), nor
+# through one: removing $SHARE_DIR/policies below would delete inside the keg it points to
+for f in "$BIN_DIR/xq" "$BIN_DIR/xq-menu" "$SHARE_DIR" "$SHARE_DIR/policies"; do
+  if [[ -L "$f" && "$(readlink "$f")" == *"/Cellar/"* ]]; then
+    echo "$f belongs to a Homebrew formula ($(readlink "$f")). Use another PREFIX." >&2
     exit 1
   fi
 done
