@@ -221,6 +221,45 @@ import Testing
         #expect(cli.state().leases.isEmpty)
     }
 
+    /// A simulator that only a waiting job holds is shut down after the idle time (idleShutdownWhileWaiting), and the
+    /// job boots it again before its command starts: one it borrows (--sim), and a loan of its shell it uses as it is
+    @Test(arguments: [false, true]) func waitingJobsSimulatorIsShutDownAndBootedAgain(loan: Bool) async throws {
+        let lone = CLI.lonePad()
+        let pad = lone.udid, shown = "iPad Pro 11-inch (M5) (iOS 27.0) \(pad.prefix(8))"
+        let cli = try CLI(config: #"{"watch": ["no-such-process"], "idleShutdownMinutes": 1}"#, sims: [lone])
+        defer { cli.remove() }
+        let project = try cli.folder("MyApp")
+        // The job ahead uses the same DerivedData, so the next one waits for it
+        let ahead = try await cli.background(["run", "--label", "build", "--", "sleep", "30"], cwd: project)
+        defer { ahead.stop(); ahead.remove() }
+        try await cli.eventually("#1 runs", seconds: 60) { cli.state().running.contains { $0.id == 1 } }
+        #expect(cli.state().running.count == 1, "\(ahead.err)")
+        let script = (loan ? #""$XQ" sim take "$SIM" -l shots --owner $$ --no-wait && "# : "")
+            + #""$XQ" run --label tests --sim "$SIM" -- sh -c 'echo ran'"#
+        let tests = try await cli.launch("/bin/sh", ["-c", CLI.ownShell(script)], env: ["SIM": pad], cwd: project)
+        defer { tests.stop(); tests.remove() }
+        try await cli.eventually("the tests wait") { cli.state().waiting.contains { $0.label == "tests" } }
+        #expect(cli.state().waiting.first?.loans == (loan ? [pad] : []))
+
+        let first = try await cli.run(["sim", "idle"])
+        #expect(first.status == 0)
+        #expect(first.out.contains(loan ? "\(shown)  booted, lent to #2 shots" : "\(shown)  booted, free, shutdown in"), "\(first.all)")
+        #expect(first.out.contains("while its job waits") == loan, "\(first.out)")
+        try cli.edit { $0.simIdleSince[pad] = Date().addingTimeInterval(-120) }
+        let second = try await cli.run(["sim", "idle"])
+        #expect(second.err.contains("shut down: \(shown)"), "\(second.all)")
+        #expect(!cli.booted(pad))
+        #expect(cli.state().leases.map(\.label) == (loan ? ["shots"] : []), "the loan stays; the lease held while shutting down is gone")
+
+        // Once the job ahead ends, the job boots it, then runs its command
+        ahead.stop()
+        let status = await tests.finish(seconds: 30)
+        #expect(status == 0, "\(tests.err)")
+        #expect(tests.err.contains("booting iPad Pro 11-inch (M5)"), "\(tests.err)")
+        #expect(tests.out.contains("ran"))
+        #expect(cli.booted(pad))
+    }
+
     @Test func idleLeavesThemAloneWhenTurnedOff() async throws {
         let lone = CLI.lonePad()
         let pad = lone.udid
