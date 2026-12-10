@@ -311,9 +311,11 @@ public enum Scheduler {
     }
 
     /// Simulators that may be shut down: booted, not leased, not planned for any job (waiting ones included),
-    /// not used by any process (ProcTable.simUsers), and with no installed app running inside that started after it was last
-    /// given back (ProcTable.simAppStarts, State.simReturned): apps left running by the job that held it do not count, apps
-    /// started later (or in a simulator xq never lent) do. Those in keepBooted are excluded.
+    /// and with no process using it (ProcTable.simUsers) and no installed app running inside (ProcTable.simAppStarts) that
+    /// started after it was last given back (State.simReturned). What was already running then was left by whoever held it: an
+    /// app left open, or a helper such as idb_companion that stays per simulator. What started later, or in a simulator xq never
+    /// lent, counts, and so does a watched process (an xcodebuild outside xq) whenever it started. An idb_companion never counts
+    /// while config.idleShutdownIgnoresIdb is on (the default). Those in keepBooted are excluded.
     /// Returns those that have stayed this way for config.idleShutdownMinutes (the caller shuts them down). Advances s.simIdleSince
     public static func idleSims(_ s: inout State, sims: [Sim], procs: ProcTable, config: Config, now: Date = Date()) -> [Sim] {
         guard config.idleShutdownMinutes > 0 else {
@@ -328,8 +330,13 @@ public enum Scheduler {
         var next: [String: Date] = [:]
         for sim in sims where sim.booted {
             // A few seconds of slack: ps gives whole seconds, and the job may launch the app just before it gives the simulator back
-            let app = apps[sim.udid].map { started in s.simReturned[sim.udid].map { started > $0.addingTimeInterval(5) } ?? true } ?? false
-            let busy = held.contains(sim.udid) || users[sim.udid] != nil || app
+            let returned = s.simReturned[sim.udid]
+            let new = { (started: Date) in returned.map { started > $0.addingTimeInterval(5) } ?? true }
+            let user = users[sim.udid, default: []].contains { p in
+                if config.idleShutdownIgnoresIdb, p.command == "idb_companion" { return false }
+                return p.names.contains(where: config.watch.contains) || new(procs.started(p))
+            }
+            let busy = held.contains(sim.udid) || user || apps[sim.udid].map(new) == true
                 || config.keepBooted.contains { $0.caseInsensitiveCompare(sim.udid) == .orderedSame }
             if busy { continue }
             let since = s.simIdleSince[sim.udid] ?? now

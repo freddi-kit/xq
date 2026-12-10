@@ -409,6 +409,9 @@ public struct Config: Codable, Equatable, Sendable {
     /// Shut down a simulator after it has been unused for this many minutes (checked by the menu bar app; 0 disables).
     /// Borrowing one (xq run --sim, xq sim take) boots it if it is shut down
     public var idleShutdownMinutes = 3
+    /// For idle shutdown: an idb_companion (idb's helper, which stays running for each simulator it has touched) never keeps a
+    /// simulator booted, whenever it started. false: it counts like any other process that names the simulator
+    public var idleShutdownIgnoresIdb = true
     /// When adding one more, allow it if any CPU is free at all (even less than one job's estimate). Memory and thermal state are still checked
     public var squeeze = false
     /// Allow CPU load up to this many cores (defaults to the core count; set it higher to pack in more)
@@ -452,6 +455,7 @@ public struct Config: Codable, Equatable, Sendable {
         keepBooted = try c.decodeIfPresent([String].self, forKey: .keepBooted) ?? d.keepBooted
         leaseMinutes = try c.decodeIfPresent(Int.self, forKey: .leaseMinutes) ?? d.leaseMinutes
         idleShutdownMinutes = try c.decodeIfPresent(Int.self, forKey: .idleShutdownMinutes) ?? d.idleShutdownMinutes
+        idleShutdownIgnoresIdb = try c.decodeIfPresent(Bool.self, forKey: .idleShutdownIgnoresIdb) ?? d.idleShutdownIgnoresIdb
         squeeze = try c.decodeIfPresent(Bool.self, forKey: .squeeze) ?? d.squeeze
         coreLimit = try c.decodeIfPresent(Double.self, forKey: .coreLimit).flatMap { $0 > 0 ? $0 : nil }
         discountOwnJobs = try c.decodeIfPresent(Bool.self, forKey: .discountOwnJobs) ?? d.discountOwnJobs

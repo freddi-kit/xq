@@ -327,13 +327,16 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
 - **Idle shutdown.** The menu bar app shuts down a booted simulator after `idleShutdownMinutes` (default 3) when all
   of these hold:
   - nobody holds it, and no job (waiting or running) asked for it;
-  - no process has its UDID on the command line (for example `xcodebuild -destination id=<UDID>` or
-    `xcrun simctl io <UDID> recordVideo`);
-  - no app you installed is running inside it, so people who use simulators without xq are not interrupted. An app
-    that was already running when the simulator was last given back (a lease ended, or the job that borrowed it
-    ended) was left by whoever held it, and does not count; one started after that, or in a simulator xq never lent,
-    does;
+  - no process has its UDID on the command line (for example `xcodebuild -destination id=<UDID>`,
+    `xcrun simctl io <UDID> recordVideo` or `idb_companion --udid <UDID>`);
+  - no app you installed is running inside it, so people who use simulators without xq are not interrupted;
   - it is not listed in `keepBooted`.
+
+  What was already running when the simulator was last given back (a lease ended, or the job that borrowed it ended)
+  was left by whoever held it, and does not count: an app left open, or a helper such as `idb_companion` that stays
+  for each simulator. What started after that, or while xq never lent the simulator, does. A process named in `watch`
+  (an `xcodebuild` outside xq, or a script such as `uitest.sh`) counts whenever it started. An `idb_companion` never
+  counts, whenever it started, unless `idleShutdownIgnoresIdb` is `false`.
 
   `xq status` and the menu show the time left before each one is shut down.
 

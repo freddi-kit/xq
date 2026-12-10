@@ -158,26 +158,30 @@ public struct ProcTable: Sendable {
     public func simAppStarts(_ udids: [String]) -> [String: Date] {
         var out: [String: Date] = [:]
         for p in procs where p.args.contains("/data/Containers/Bundle/Application/") {
-            let started = taken.addingTimeInterval(-Double(p.elapsed))
+            let started = started(p)
             for u in udids where p.args.localizedCaseInsensitiveContains("/Devices/\(u)/") { out[u] = max(out[u] ?? started, started) }
         }
         return out
     }
 
-    /// Processes using a simulator: those with the UDID in their arguments (xcodebuild -destination id=, simctl recording or launching, etc.).
-    /// Includes those of jobs inside xq. Excludes processes inside the simulator (launchd_sim and its descendants, whose paths contain the UDID)
-    public func simUsers(_ udids: [String]) -> [String: Proc] {
+    /// Processes using a simulator: those with the UDID in their arguments (xcodebuild -destination id=, simctl recording or
+    /// launching, a helper such as idb_companion --udid, etc.). Includes those of jobs inside xq. Excludes processes inside the
+    /// simulator (launchd_sim and its descendants, whose paths contain the UDID)
+    public func simUsers(_ udids: [String]) -> [String: [Proc]] {
         var inside = Set<Int32>()
         for s in procs where s.command == "launchd_sim" {
             inside.insert(s.pid)
             for p in descendants(of: s.pid) { inside.insert(p.pid) }
         }
-        var out: [String: Proc] = [:]
+        var out: [String: [Proc]] = [:]
         for p in procs where !inside.contains(p.pid) {
-            for u in udids where p.args.localizedCaseInsensitiveContains(u) { out[u] = p }
+            for u in udids where p.args.localizedCaseInsensitiveContains(u) { out[u, default: []].append(p) }
         }
         return out
     }
+
+    /// When a process started (to the second, from ps etime)
+    public func started(_ p: Proc) -> Date { taken.addingTimeInterval(-Double(p.elapsed)) }
 
     /// Cores used by builds and simulators: roots (xq jobs, xcodebuild outside xq, etc.) and their descendants,
     /// booted simulators (launchd_sim and its descendants), and simulator services such as rendering (anything inside CoreSimulator)
