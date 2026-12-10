@@ -366,6 +366,12 @@ lent without a job has a **Return** button (a job's simulator is returned when t
 instead). Both ask first, like **Stop**: **Keep** or **Return now**, **Keep** or **Cancel now**. They do the same as
 `xq sim give --force`, and the log shows them as `(menu)`.
 
+A booted simulator that nobody has borrowed, no job asked for, nobody waits for, and that is not in `keepBooted` has a
+**Shut down** button, to shut it down now without waiting for idle shutdown. It asks first (**Keep** or **Shut down
+now**), and shuts it down even if apps run inside or something outside xq uses it. While it is lent it has no such
+button: return it first. If someone borrows it in the meantime, nothing is shut down. While it shuts down, a loan
+labeled `xq (shutting down)` makes anyone who tries to borrow it wait, as idle shutdown does.
+
 The menu bar app is not inside any project, so it shows and changes your own settings in `~/.xq/`. Its **Policy**
 menu lists the built-in policies, your scripts and the bundled ones.
 

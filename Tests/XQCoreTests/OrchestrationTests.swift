@@ -422,6 +422,37 @@ import Testing
     }
 }
 
+/// Shutting a simulator down by hand (the menu's Shut down)
+@Suite struct ShutdownByHandTests {
+    /// Only when nobody has it, no job asked for it, nobody waits for it, and it is not in keepBooted
+    @Test func onlyWhenNobodyHasIt() {
+        var c = Config()
+        c.keepBooted = ["ddd"]
+        var s = State()
+        s.leases = [Lease(udid: "AAA", name: "17e", label: "manual")]
+        s.jobs = [Job(id: 1, label: "ui", cwd: "/w", argv: ["x"], wrapperPid: 100, sims: ["BBB"])]
+        s.simWaits = [SimWait(id: 2, udid: "CCC", name: "Duo", label: "recording", waiter: 300, owner: nil, minutes: 10)]
+        #expect(Scheduler.shutdownBlocker("AAA", state: s, config: c) == "it is lent to manual")
+        #expect(Scheduler.shutdownBlocker("BBB", state: s, config: c) == "#1 ui has it")
+        #expect(Scheduler.shutdownBlocker("CCC", state: s, config: c) == "#2 recording waits for it")
+        #expect(Scheduler.shutdownBlocker("DDD", state: s, config: c) == "it is kept booted (keepBooted in the config)")
+        #expect(Scheduler.shutdownBlocker("EEE", state: s, config: c) == nil)
+    }
+
+    /// A lent simulator is refused without running simctl, and its loan stays
+    @Test func refusesALentSimulator() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("xq-shutdown-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try await Store.$home.withValue(home) {
+            try Store.update { s in s.leases = [Lease(udid: "AAA", name: "17e", label: "manual")] }
+            let sim = Sim(udid: "AAA", name: "17e", runtime: "iOS-27-0", booted: true)
+            await #expect(throws: XQError.self) { try await Sims.shutdownNow(sim, by: "test") }
+            #expect(Store.readState().leases.map(\.label) == ["manual"])
+        }
+    }
+}
+
 /// Free-CPU rules: squeeze, allowed cores, subtracting jobs inside xq
 @Suite struct CPURoomTests {
     let e = Estimate(cores: 2, gb: 1, source: "test")

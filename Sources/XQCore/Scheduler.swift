@@ -350,6 +350,18 @@ public enum Scheduler {
         return out
     }
 
+    /// Why a simulator cannot be shut down by hand now (nil means it can): someone has it or a job asked for it (waiting jobs
+    /// included), someone waits for it, or it is in keepBooted
+    public static func shutdownBlocker(_ udid: String, state s: State, config: Config) -> String? {
+        if let l = s.leases.first(where: { $0.udid == udid }) { return "it is lent to \(l.holder)" }
+        if let j = s.jobs.first(where: { $0.sims.contains(udid) }) { return "#\(j.id) \(j.label) has it" }
+        if let w = s.simWaits.first(where: { $0.udid == udid }) { return "#\(w.id) \(w.label) waits for it" }
+        if config.keepBooted.contains(where: { $0.caseInsensitiveCompare(udid) == .orderedSame }) {
+            return "it is kept booted (keepBooted in the config)"
+        }
+        return nil
+    }
+
     /// Why a simulator cannot be lent (nil means it can)
     public static func simBlocker(_ udid: String, state s: State, procs: ProcTable, config: Config, sims: [Sim]) -> String? {
         if config.neverLends(udid) {
