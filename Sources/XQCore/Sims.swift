@@ -24,7 +24,8 @@ public struct Sim: Equatable, Sendable {
     }
 }
 
-/// For tests and demos: XQ_FAKE_SIMULATORS names a JSON file shaped like the output of
+#if DEBUG
+/// For tests, in debug builds only: XQ_FAKE_SIMULATORS names a JSON file shaped like the output of
 /// `xcrun simctl list devices available -j`. While it is set, xq lists the simulators in that file, and booting or
 /// shutting one down only changes its "state" there: simctl never runs, so no real simulator is touched
 enum FakeSims {
@@ -70,6 +71,13 @@ enum FakeSims {
         return body()
     }
 }
+#else
+/// Release builds ignore XQ_FAKE_SIMULATORS
+enum FakeSims {
+    static func list() -> [Sim]? { nil }
+    static func set(_ udid: String, booted: Bool) -> Bool { false }
+}
+#endif
 
 public enum Sims {
     /// xcode: list with this Xcode's simctl (nil uses the normally selected Xcode)

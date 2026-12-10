@@ -70,7 +70,8 @@ test uses a scratch `XQ_HOME` and fake simulators:
 - `XQ_FAKE_SIMULATORS` names a JSON file shaped like the output of `xcrun simctl list devices available -j`. While
   it is set, xq lists the simulators in that file, and booting or shutting one down only changes that simulator's
   `state` in the file. `simctl` never runs. The file is locked (`<file>.lock`), since several xq processes may use
-  it at once. It also helps with demos, for example screenshots of the menu.
+  it at once. Only debug builds (`swift build`, `swift test`) read it: the code is inside `#if DEBUG`, so release
+  builds ignore it. It is not a user setting, so it is documented only here.
 
 ## Layout
 

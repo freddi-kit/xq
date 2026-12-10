@@ -218,7 +218,6 @@ and `xq status` prints the same `note <kind>: <text>` under the job. The kinds a
 | `XQ_POLICY` | Policy for this process only, e.g. `XQ_POLICY=eager xq run -- make test` |
 | `XQ_CONFIG` | Config file for this process only (a name from `xq config list`, or a path) |
 | `XQ_XCODE` | Xcode to use (an `.app` path or a version such as `26.2`) |
-| `XQ_FAKE_SIMULATORS` | For tests and demos: a JSON file shaped like `xcrun simctl list devices available -j`, used instead of the real simulators (booting or shutting down only changes the file) |
 
 xq sets these for the command it runs: `DEVELOPER_DIR`, `XQ_JOB_ID`, `XQ_SIM_UDID` (the first borrowed simulator) and
 `XQ_SIM_UDIDS` (all of them, comma-separated).

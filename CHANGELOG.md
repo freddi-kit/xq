@@ -6,10 +6,6 @@ All notable changes to this project are listed here. The format follows
 ## [Unreleased]
 
 ### Added
-- `XQ_FAKE_SIMULATORS`, for tests and demos (for example screenshots of the menu): it names a JSON file shaped like
-  the output of `xcrun simctl list devices available -j`. While it is set, xq lists the simulators in that file, and
-  booting or shutting one down only changes that simulator's `state` in the file. `simctl` never runs, so no real
-  simulator is touched. The file is locked (`<file>.lock`), since several xq processes may use it at once.
 - **Coverage in CI.** CI builds and tests with `--enable-code-coverage`, then `scripts/coverage.py --min 93` prints
   the line coverage per target and per file (`Sources/XQCore` and `Sources/xq`) into the job summary, and fails when
   the total is below 93 %. New tests run the built `xq` in a scratch `XQ_HOME` with fake simulators; line coverage
