@@ -23,6 +23,10 @@ All notable changes to this project are listed here. The format follows
 - `xq status`, `xq sim list`, `xq sim idle` and the menu bar show the countdown for a loan whose job waits:
   `lent to #7 shots (ends in 50 min), shutdown in 2 min while its job waits`.
 
+### Fixed
+- The menu no longer runs off the bottom of the screen when it holds many jobs or simulators: its sections scroll,
+  and the header and the footer stay in view.
+
 ## [0.6.0] - 2026-12-10
 
 ### Changed
