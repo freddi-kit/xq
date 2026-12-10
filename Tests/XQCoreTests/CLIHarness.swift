@@ -66,7 +66,7 @@ struct CLI {
         p.arguments = args
         p.environment = environment(extra)
         p.currentDirectoryURL = cwd ?? home
-        let out = Pipe(), err = Pipe()
+        let out = Pipe.unshared(), err = Pipe.unshared()
         p.standardOutput = out
         p.standardError = err
         p.standardInput = FileHandle.nullDevice
@@ -83,7 +83,8 @@ struct CLI {
         }
         if group.wait(timeout: .now() + seconds) == .timedOut {
             p.terminate()
-            Issue.record("xq \(args.joined(separator: " ")) did not finish within \(seconds) s")
+            let why = p.isRunning ? "it still runs" : "it exited, but something still holds its output open"
+            Issue.record("xq \(args.joined(separator: " ")) did not finish within \(seconds) s (\(why))")
         }
         p.waitUntilExit()
         return Result(status: p.terminationStatus, out: String(decoding: outData.data, as: UTF8.self),
@@ -116,6 +117,18 @@ struct CLI {
     }
 
     final class Box: @unchecked Sendable { var data = Data() }
+}
+
+extension Pipe {
+    /// A pipe that no other child process inherits. Tests run in parallel, and on some macOS versions a child gets
+    /// every open descriptor of the test process: a long-lived child of another test would hold the write end, and
+    /// the reader here would wait for an end of file that never comes. The child it is given to still gets its end
+    /// (as its standard input or output)
+    static func unshared() -> Pipe {
+        let pipe = Pipe()
+        for h in [pipe.fileHandleForReading, pipe.fileHandleForWriting] { _ = fcntl(h.fileDescriptor, F_SETFD, FD_CLOEXEC) }
+        return pipe
+    }
 }
 
 /// The harness itself: fake simulators are listed, booted and given back without simctl

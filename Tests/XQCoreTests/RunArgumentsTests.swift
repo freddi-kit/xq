@@ -37,7 +37,7 @@ import Testing
         env["XQ_CONFIG"] = nil
         env["XQ_JOB_ID"] = nil
         process.environment = env
-        let out = Pipe(), err = Pipe()
+        let out = Pipe.unshared(), err = Pipe.unshared()
         process.standardOutput = out
         process.standardError = err
         try process.run()

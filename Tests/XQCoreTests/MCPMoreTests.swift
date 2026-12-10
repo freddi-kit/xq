@@ -276,8 +276,8 @@ final class MCPSession {
     struct NoAnswer: Error {}
 
     let process = Process()
-    let input = Pipe()
-    let output = Pipe()
+    let input = Pipe.unshared()
+    let output = Pipe.unshared()
     let lines = MCPStdioTests.Lines()
     private var nextId = 100
 
