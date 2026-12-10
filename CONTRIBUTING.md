@@ -11,8 +11,8 @@ swift test                 # unit tests (Swift Testing)
 ```
 
 `./install.sh` refuses to run while xq is installed with Homebrew, since two copies would fight over the menu bar and
-the `PATH`. Remove that one first (`brew services stop xq; brew uninstall xq`), or try the debug build from
-`.build/debug/` with `XQ_HOME` set (below).
+the `PATH`. Remove that one first (`brew services stop freddi-kit/xq/xq; brew uninstall freddi-kit/xq/xq`), or try the
+debug build from `.build/debug/` with `XQ_HOME` set (below).
 
 Requirements: Xcode 26 or later (Swift 6.2), on a macOS that runs Xcode 26. The built tools run on macOS 14 or later.
 

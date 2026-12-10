@@ -26,8 +26,8 @@ class Xq < Formula
   def caveats
     <<~EOS
       Start the menu bar app now and at login:
-        brew services start xq
-      After brew upgrade xq, restart it with brew services restart xq, and restart
+        brew services start freddi-kit/xq/xq
+      After brew upgrade freddi-kit/xq/xq, restart it with brew services restart freddi-kit/xq/xq, and restart
       the xq MCP server in your coding agent (in Claude Code: /mcp).
     EOS
   end

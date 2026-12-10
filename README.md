@@ -56,21 +56,26 @@ each simulator to one job at a time and shuts down the ones nobody uses.
 ## Install
 
 ```sh
-brew install freddi-kit/xq/xq     # xq and xq-menu, from the tap freddi-kit/homebrew-xq
-brew services start xq            # start the menu bar app now and at login
+brew install freddi-kit/xq/xq           # xq and xq-menu, from the tap freddi-kit/homebrew-xq
+brew services start freddi-kit/xq/xq    # start the menu bar app now and at login
 ```
 
 The formula installs the prebuilt binaries attached to each [GitHub release](https://github.com/freddi-kit/xq/releases)
-(from 0.5.0), and the bundled policy scripts into Homebrew's `share/xq/policies`. They are built for Apple silicon
-only and need macOS 14 or later. On an Intel Mac, build from source (below).
+(from 0.5.0) as a bottle, so no compiler is needed, and the bundled policy scripts into Homebrew's
+`share/xq/policies`. They are built for Apple silicon only and need macOS 14 or later. On an Intel Mac, build from
+source (below).
 
-`brew services stop xq` stops the menu bar app, and keeps it from starting at login.
+Always give the full name `freddi-kit/xq/xq`: homebrew-core has an unrelated tool also named `xq` (an XML and HTML
+formatter), and a plain `brew install xq` or `brew services start xq` means that one. The two install the same
+command, so only one of them can be installed at a time.
+
+`brew services stop freddi-kit/xq/xq` stops the menu bar app, and keeps it from starting at login.
 
 To update:
 
 ```sh
-brew upgrade xq
-brew services restart xq          # the menu bar app
+brew upgrade freddi-kit/xq/xq
+brew services restart freddi-kit/xq/xq  # the menu bar app
 ```
 
 Then restart the `xq mcp` server in your agent (in Claude Code, `/mcp` or a new session). A server that started
@@ -79,8 +84,8 @@ before the update says so in every answer and asks to be restarted. Jobs that ar
 To remove xq:
 
 ```sh
-brew services stop xq
-brew uninstall xq
+brew services stop freddi-kit/xq/xq
+brew uninstall freddi-kit/xq/xq
 ```
 
 Your settings in `~/.xq/` and the queue's state in `~/Library/Application Support/xq/` are kept.
@@ -101,8 +106,8 @@ The bundled policy scripts go to `~/.local/share/xq/policies`. Make sure `~/.loc
 server in your agent, as above; jobs that are already running keep working.
 
 Use one copy of xq, not both: two would fight over the menu bar and the `PATH`. `./install.sh` refuses to run while
-xq is installed with Homebrew, and says how to update it (`brew upgrade xq`) or remove it first
-(`brew services stop xq; brew uninstall xq`).
+xq is installed with Homebrew, and says how to update it (`brew upgrade freddi-kit/xq/xq`) or remove it first
+(`brew services stop freddi-kit/xq/xq; brew uninstall freddi-kit/xq/xq`).
 
 Remove what `./install.sh` installed with `./uninstall.sh` (with the same `PREFIX`, if you installed with one). It
 leaves a Homebrew xq alone, and says when one is still there. Your settings in `~/.xq/` and the queue's state in
@@ -299,9 +304,9 @@ To connect the server to Claude Code:
 claude mcp add xq -- xq mcp
 ```
 
-The server runs for the whole agent session. After you update xq (`brew upgrade xq`, or `./install.sh` from source),
-restart it (in Claude Code, `/mcp` or a new session). Until then it says in every answer that xq was updated and
-asks to be restarted.
+The server runs for the whole agent session. After you update xq (`brew upgrade freddi-kit/xq/xq`, or `./install.sh`
+from source), restart it (in Claude Code, `/mcp` or a new session). Until then it says in every answer that xq was
+updated and asks to be restarted.
 
 For Claude Code there is also a small plugin in this repository, which connects `xq mcp` and adds a skill
 (`use-xq`) that reads the guide when the agent is about to build, test or use a simulator. Install xq first (the

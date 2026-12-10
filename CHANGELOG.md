@@ -6,10 +6,11 @@ All notable changes to this project are listed here. The format follows
 ## [Unreleased]
 
 ### Changed
-- `./install.sh` refuses to run while xq is installed with Homebrew, since two copies would fight over the menu bar
-  and the `PATH`. It says `xq is installed with Homebrew. Update it with: brew upgrade xq` and
-  `To build from source instead, remove it first: brew services stop xq; brew uninstall xq`. `./uninstall.sh` still
-  removes only what `./install.sh` installed, and says when a Homebrew xq is still there. The README no longer
+- `./install.sh` is for building from source. It refuses to run while xq is installed with Homebrew, since two copies
+  would fight over the menu bar and the `PATH`, and says how to update (`brew upgrade freddi-kit/xq/xq`) or remove
+  that one first. It finds it by Homebrew's `opt/xq/bin/xq-menu`, so the unrelated `xq` of homebrew-core does not
+  count. It never writes over a link that Homebrew made, and `./uninstall.sh` keeps such links (for example with
+  `PREFIX=/opt/homebrew`); `./uninstall.sh` also says when a Homebrew xq is still there. The README no longer
   suggests `PREFIX=/opt/homebrew ./install.sh`: to switch to Homebrew, run `./uninstall.sh`, then `brew install`.
 - A running `xq mcp` also notices a Homebrew upgrade, which installs into a new keg: it follows
   `<prefix>/opt/xq/bin/xq`, and asks to be restarted, as it already did after `./install.sh`.
@@ -33,13 +34,18 @@ All notable changes to this project are listed here. The format follows
 - **Prebuilt binaries.** From 0.5.0, each GitHub release carries `xq-<version>-macos-arm64.tar.gz` (and its
   `.sha256`), built for Apple silicon by GitHub Actions (`.github/workflows/release.yml`, on the standard `macos-26`
   runner) when the release is published. It holds `bin/xq`, `bin/xq-menu`, `share/xq/policies/`, `LICENSE`,
-  `README.md` and `CHANGELOG.md`. The binaries need macOS 14 or later.
-- **Homebrew.** Install with `brew install freddi-kit/xq/xq` (the tap `freddi-kit/homebrew-xq`), and start the menu
-  bar app now and at login with `brew services start xq` (it runs `xq-menu` from Homebrew's `opt/xq`). Update with
-  `brew upgrade xq` and `brew services restart xq`, then restart the `xq mcp` server in your agent. Remove with
-  `brew services stop xq` and `brew uninstall xq`; `~/.xq/` and `~/Library/Application Support/xq/` are kept. The
-  bundled policies go to Homebrew's `share/xq/policies`, which xq finds next to its `bin` folder, as before. On an
-  Intel Mac, build from source with `./install.sh`.
+  `README.md` and `CHANGELOG.md`. The binaries need macOS 14 or later. The same run makes a Homebrew bottle
+  (`xq-<version>.arm64_sonoma.bottle.tar.gz`), pours and tests it, and attaches it with the formula (`xq.rb`) for
+  the tap. The build runs with a read-only token; only the job that attaches the files to a published release may
+  write. A pull request that changes the workflow or `packaging/` builds the same files as an artifact.
+- **Homebrew.** Install with `brew install freddi-kit/xq/xq` (the tap `freddi-kit/homebrew-xq`). It pours the
+  bottle, so no compiler or Command Line Tools are needed. Start the menu bar app now and at login with
+  `brew services start freddi-kit/xq/xq` (it runs `xq-menu` from Homebrew's `opt/xq`). Update with
+  `brew upgrade freddi-kit/xq/xq` and `brew services restart freddi-kit/xq/xq`, then restart the `xq mcp` server in
+  your agent. Remove with `brew services stop freddi-kit/xq/xq` and `brew uninstall freddi-kit/xq/xq`; `~/.xq/` and
+  `~/Library/Application Support/xq/` are kept. Always give the full name: homebrew-core has an unrelated `xq`, and
+  the two cannot be installed together. The bundled policies go to Homebrew's `share/xq/policies`, which xq finds
+  next to its `bin` folder, as before. On an Intel Mac, build from source with `./install.sh`.
 
 ## [0.4.1] - 2026-12-09
 
