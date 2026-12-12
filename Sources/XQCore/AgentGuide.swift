@@ -69,6 +69,19 @@ public enum AgentGuide {
         sim_limit); under the agent policy you may change it with sim_limit, but only when asked or when the Mac \
         is clearly short of memory, since it applies to everyone.
 
+        ## Reading status
+
+        Count pieces of work, not numbers. `Running: 3` is three builds or tests. A simulator loan and the job \
+        that uses it are one piece of work with two numbers: the job's line says `iPhone 17e (uses loan #470)`, the \
+        simulator's line says `lent to #470 ..., used by #472 ...`, and the loan is not counted again (in the \
+        status tool's JSON: the job's `loans`, the lease's `usedBy`, and `counts`). `Waiting: 2 (1 job, 1 \
+        simulator)` is everything that waits: the jobs in queue order, then the waits to borrow a simulator \
+        (`simulatorWaits` in the JSON), each with why it waits.
+
+        To read status in a script, use `xq status --json` (the status tool returns the same object as structured \
+        content): its field names are stable, and `schema` says which shape it is. Do not cut fields out of the text, \
+        whose wording may change.
+
         ## Rules
 
         - Change only your own jobs. admit, hold, release, front and cancel act on everyone's queue; use them on \

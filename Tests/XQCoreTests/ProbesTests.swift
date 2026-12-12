@@ -460,6 +460,19 @@ typealias StatusProbes = XQCore.Probes
         #expect(status.out.contains("\nSimulators (as of ") && status.out.contains(", simctl took too long):\n  iPad Pro 11-inch (M5)"),
                 "\(status.out)")
 
+        // --json: the same, as keys (stdout stays one JSON object)
+        let json = try await cli.run(["status", "--json"], env: stuck)
+        #expect(json.status == 0, "\(json.err)")
+        let report = try StatusReport.decoder.decode(StatusReport.self, from: Data(json.out.utf8))
+        #expect(report.late == ["cpu", "processes", "simulators"] && report.simulatorsAsOf != nil && report.schema == 1)
+        #expect(report.machine.text.hasPrefix("CPU unknown (took too long), ") && report.machine.busyCores == nil)
+        #expect(report.room.fits == false && report.room.text == "room for one more: unknown (ps took too long)")
+        #expect(report.simulators?.isEmpty == false, "the kept list")
+        let listJSON = try await cli.run(["sim", "list", "--json"], env: stuck)
+        #expect(listJSON.status == 0 && listJSON.err.contains("[xq] simulators: as of "), "\(listJSON.err)")
+        let sims = try StatusReport.decoder.decode(SimListReport.self, from: Data(listJSON.out.utf8))
+        #expect(sims.late.contains("processes") && sims.late.contains("simulators") && sims.simulatorsAsOf != nil && !sims.simulators.isEmpty)
+
         let list = try await cli.run(["sim", "list"], env: stuck)
         #expect(list.status == 0)
         #expect(list.err.contains("[xq] simulators: as of ") && list.err.contains("[xq] processes: unknown (ps took too long)"), "\(list.err)")

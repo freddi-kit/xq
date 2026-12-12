@@ -52,14 +52,22 @@ struct StatusCommand: AsyncParsableCommand {
             and the lock of the state each have a time limit. What gave no answer in time is said so in its place \
             (`CPU unknown (took too long)`, `Simulators (as of 42 sec ago, simctl took too long):`), and \
             `xq log --category probes` shows which one it was.
+
+            --json writes the same snapshot as one JSON object, for scripts. Its field names are stable (see \
+            docs/how-it-works.md, "Machine-readable status"), and `schema` says which shape it is. What gave no \
+            answer in time is named in `late` there.
             """,
         aliases: ["st"])
+
+    @Flag(help: "Write the status as one JSON object instead of text.")
+    var json = false
 
     @Flag(help: "Skip the CPU sample, simctl and the policy script: the simulators are the last list xq kept, with its age.")
     var fast = false
 
     func run() async throws {
-        output(Format.report(await Snapshot.take(fast: fast)))
+        let snap = await Snapshot.take(fast: fast)
+        output(json ? jsonText(StatusReport(snap)) : Format.report(snap))
     }
 }
 
@@ -71,7 +79,8 @@ struct WaitCommand: AsyncParsableCommand {
         abstract: "Wait until no job runs or waits, including xcodebuild running outside xq, or until one number is done.",
         discussion: """
             With a number, waits for that job or turn to end, or for that simulator's wait and loan (xq sim take) to \
-            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour.
+            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour. Neither \
+            do waits to borrow one, which xq status counts under Waiting.
             """)
 
     @Argument(help: "Wait only for this number (a job, a turn, or a simulator loan).")
@@ -128,7 +137,8 @@ struct WaitCommand: AsyncParsableCommand {
                     ?? st.leases.first { $0.id == job }.map { "\($0.holder) (has \($0.name))" }
             } else if !snap.idle {
                 var parts = snap.state.running.map { "#\($0.id) \($0.label)" }
-                if !snap.state.waiting.isEmpty { parts.append("\(snap.state.waiting.count) waiting") }
+                // Only the jobs: a wait to borrow a simulator is not waited for here (Snapshot.idle)
+                if let jobs = Format.plural(snap.counts.waitingJobs, "job") { parts.append("\(jobs) waiting") }
                 parts += ProcTable.collapsed(snap.foreign).map { "\($0.displayName) pid \($0.pid) outside xq" }
                 busy = parts.joined(separator: ", ")
             } else {
@@ -289,7 +299,11 @@ struct HistoryCommand: ParsableCommand {
     @Argument(help: "How many to show.")
     var count = 20
 
+    @Flag(help: "Write them as one JSON object (the same shape as recent jobs in xq status --json).")
+    var json = false
+
     func run() throws {
+        if json { return output(jsonText(HistoryReport(Store.readState(), count: count))) }
         let h = Store.readState().history.suffix(count)
         for d in h { output(Format.historyLine(d)) }
         if h.isEmpty { say("no history yet") }
