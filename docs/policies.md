@@ -160,9 +160,10 @@ changed:
 
 - `xq status` and the MCP tool `status` start with a line such as
   `Waiting for an admit: #31 MyApp sample build (2 min), #33 iPhone 17e boot for MyApp screenshots (40 sec)`
-  (`none` when nothing does; the line is left out under other policies). The JSON of `status` has the same items in
-  `waitingForAdmit`. Like the rest of `xq status`, the line covers everyone's items, so `xq status` has no `--all`:
-  only `xq wait --admit` and `wait_for_admit` tell yours from others'.
+  (`none` when nothing does; the line is left out under other policies). `xq status --json` and the JSON of the MCP
+  tool `status` have the same items in `waitingForAdmit` (left out under other policies). Like the rest of
+  `xq status`, the line covers everyone's items, so `xq status` has no `--all`: only `xq wait --admit` and
+  `wait_for_admit` tell yours from others'.
 - The menu bar marks such a job, turn or simulator wait with **Needs an admit** and counts them in its header
   (`2 need an admit`).
 - A waiting `xq run`, `xq take` or `xq sim take` says it again every 3 minutes while it waits for an admit:
@@ -208,7 +209,10 @@ Start background work through the agent's own way of running commands in the bac
 
 The call reads only the state file every 2 seconds. It looks at the processes (`ps`) and, when someone waits for a
 simulator, the simulators, only when the queue changed, and every 30 seconds otherwise, so many waiting agents cost
-little.
+little. On a very busy Mac `ps` can take a long time; a look never runs past the call's deadline (by more than a
+second or two). If `ps` or `simctl` has not answered by then, the call returns at the deadline saying
+`Not known what waits for an admit: ps or simctl gave no answer before the deadline.` (JSON: `"late": true`), with
+the cursor it was given, so the next call starts where this one did.
 
 If nobody answers, the job waits forever. To wait only for a while, set `agentTimeoutSeconds` in the config. After
 that many seconds without an admit or a hold, the built-in `cores` rule decides for that job. The time counts from

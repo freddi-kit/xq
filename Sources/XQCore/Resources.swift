@@ -42,17 +42,23 @@ public struct Resources: Equatable, Sendable {
         return r
     }
 
-    /// CPU time of the whole machine (user + system + nice, and the total). HOST_CPU_LOAD_INFO
+    /// CPU time of the whole machine (user + system + nice, and the total), summed over every core
+    /// (PROCESSOR_CPU_LOAD_INFO). Not HOST_CPU_LOAD_INFO: the kernel refreshes that copy only now and then, and on a
+    /// very busy Mac it could stay the same across the whole sample, which left the CPU value empty
     static func cpuTicks() -> (busy: UInt64, total: UInt64)? {
-        var info = host_cpu_load_info()
-        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info>.size / MemoryLayout<integer_t>.size)
-        let r = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, $0, &count) }
+        var cpus: natural_t = 0
+        var info: processor_info_array_t?
+        var count: mach_msg_type_number_t = 0
+        guard host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &cpus, &info, &count) == KERN_SUCCESS, let info else { return nil }
+        defer { vm_deallocate(mach_task_self_, vm_address_t(bitPattern: info), vm_size_t(Int(count) * MemoryLayout<integer_t>.stride)) }
+        var busy: UInt64 = 0, idle: UInt64 = 0
+        let states = Int(CPU_STATE_MAX)
+        for cpu in 0..<Int(cpus) {
+            let tick = { (state: Int32) in UInt64(UInt32(bitPattern: info[cpu * states + Int(state)])) }
+            busy += tick(CPU_STATE_USER) + tick(CPU_STATE_SYSTEM) + tick(CPU_STATE_NICE)
+            idle += tick(CPU_STATE_IDLE)
         }
-        guard r == KERN_SUCCESS else { return nil }
-        let t = info.cpu_ticks
-        let busy = UInt64(t.0) + UInt64(t.1) + UInt64(t.3)
-        return (busy, busy + UInt64(t.2))
+        return (busy, busy + idle)
     }
 
     /// Load per core

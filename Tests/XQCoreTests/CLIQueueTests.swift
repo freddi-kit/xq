@@ -192,9 +192,9 @@ enum QueueFixture {
         let r = try await cli.run(["status"])
         #expect(r.status == 0)
         #expect(r.out.contains("  policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots 1)"))
-        #expect(r.out.contains("\nRunning:\n  #2 MyApp (MyApp)  "))
+        #expect(r.out.contains("\nRunning: 1\n  #2 MyApp (MyApp)  "))
         #expect(r.out.contains("\n      sleep 30\n"))
-        #expect(r.out.contains("\nWaiting:\n  #3 Widgets (Widgets)  waiting "))
+        #expect(r.out.contains("\nWaiting: 1\n  #3 Widgets (Widgets)  waiting "))
         #expect(r.out.contains("      why: waiting for an agent to admit it (xq admit 3, or the MCP tool admit)"))
         #expect(r.out.contains("Recent:\n  #1 Sketchbook (Sketchbook)  succeeded  "))
     }
@@ -290,7 +290,7 @@ enum QueueFixture {
         try F.update(cli) { $0.leases.removeAll() }
 
         #expect(await queue.finish() == 0)
-        #expect(queue.err.hasPrefix("[xq] waiting: #1 MyApp, 1 waiting\n"))
+        #expect(queue.err.hasPrefix("[xq] waiting: #1 MyApp, 1 job waiting\n"))
         #expect(queue.err.contains("[xq] free (waited "))
         #expect(await running.finish() == 0)
         #expect(running.err.hasPrefix("[xq] waiting: #1 MyApp (running)\n"))

@@ -70,6 +70,19 @@ public enum AgentGuide {
         sim_limit); under the agent policy you may change it with sim_limit, but only when asked or when the Mac \
         is clearly short of memory, since it applies to everyone.
 
+        ## Reading status
+
+        Count pieces of work, not numbers. `Running: 3` is three builds or tests. A simulator loan and the job \
+        that uses it are one piece of work with two numbers: the job's line says `iPhone 17e (uses loan #470)`, the \
+        simulator's line says `lent to #470 ..., used by #472 ...`, and the loan is not counted again (in the \
+        status tool's JSON: the job's `loans`, the lease's `usedBy`, and `counts`). `Waiting: 2 (1 job, 1 \
+        simulator)` is everything that waits: the jobs in queue order, then the waits to borrow a simulator \
+        (`simulatorWaits` in the JSON), each with why it waits.
+
+        To read status in a script, use `xq status --json` (the status tool returns the same object as structured \
+        content): its field names are stable, and `schema` says which shape it is. Do not cut fields out of the text, \
+        whose wording may change.
+
         ## Under the agent policy: admits
 
         Under the agent policy, a job or a turn beyond `slots`, and the boot of a shut-down simulator for a loan, \
@@ -89,8 +102,9 @@ public enum AgentGuide {
         5. Call wait_for_admit again with the `cursor` from its last answer (`xq wait --admit --cursor ...`), so that \
         the same picture is not answered again. Stop when nothing of yours waits.
 
-        status (and `xq status`) also starts with the line `Waiting for an admit: ...`. That line, like the rest of \
-        status, covers everyone's items, so status has no `all`; only the wait tells yours from others'. Yours are the jobs, turns, \
+        status (and `xq status`) also starts with the line `Waiting for an admit: ...` (`waitingForAdmit` in \
+        its JSON). That line, like the rest of status, covers everyone's items, so status has no `all`; only the \
+        wait tells yours from others'. Yours are the jobs, turns, \
         loans and simulator waits started under your agent's process; subagents that share it are not told apart. \
         `all: true` (`--all`) covers everyone's: admit other people's items only when the person you work for asks.
 
@@ -100,6 +114,9 @@ public enum AgentGuide {
         other jobs only when the person you work for asks.
         - Under the agent policy, a job beyond the slots (your take too) waits until someone admits it. You judge, \
         from explain and status; xq only tells you what waits and what changed (wait_for_admit).
+        - status answers within a few seconds, however busy the Mac is. What it could not learn in time is named in \
+        `late` (and in the text: `CPU unknown (took too long)`, `ps took too long`, simulators `as of` some time \
+        ago). Do not admit on such a status: explain waits for real answers.
         - policy_use and config_use change the settings for everyone: only when asked.
         - If xq is missing or does not work, say so. Do not run xcodebuild or use simulators without it.
         """

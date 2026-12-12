@@ -51,11 +51,27 @@ struct StatusCommand: AsyncParsableCommand {
             Shows everyone's jobs, turns, loans and simulator waits on this Mac, not only yours, so it has no --all. \
             Under the agent policy it starts with what waits for an admit, everyone's too. To wait for your own items \
             to need an admit, use xq wait --admit (--all for everyone's).
+
+            It answers within a few seconds, however busy the Mac is: the CPU sample, ps, simctl, a policy script \
+            and the lock of the state each have a time limit. What gave no answer in time is said so in its place \
+            (`CPU unknown (took too long)`, `Simulators (as of 42 sec ago, simctl took too long):`), and \
+            `xq log --category probes` shows which one it was.
+
+            --json writes the same snapshot as one JSON object, for scripts. Its field names are stable (see \
+            docs/how-it-works.md, "Machine-readable status"), and `schema` says which shape it is. What gave no \
+            answer in time is named in `late` there.
             """,
         aliases: ["st"])
 
+    @Flag(help: "Write the status as one JSON object instead of text.")
+    var json = false
+
+    @Flag(help: "Skip the CPU sample, simctl and the policy script: the simulators are the last list xq kept, with its age.")
+    var fast = false
+
     func run() async throws {
-        output(Format.report(await Snapshot.take()))
+        let snap = await Snapshot.take(fast: fast)
+        output(json ? jsonText(StatusReport(snap)) : Format.report(snap))
     }
 }
 
@@ -67,7 +83,8 @@ struct WaitCommand: AsyncParsableCommand {
         abstract: "Wait until no job runs or waits, including xcodebuild running outside xq, or until one number is done.",
         discussion: """
             With a number, waits for that job or turn to end, or for that simulator's wait and loan (xq sim take) to \
-            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour.
+            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour. Neither \
+            do waits to borrow one, which xq status counts under Waiting.
 
             With --admit (under the agent policy): waits until something of yours waits for an admit (a job or turn \
             at the head of the queue, or the boot of a simulator for a loan), until something of yours that the \
@@ -209,7 +226,8 @@ struct WaitCommand: AsyncParsableCommand {
             }
         }
         while true {
-            let snap = await Snapshot.take(sims: false, policy: false)
+            // What this decides (the queue is empty) must rest on a real process table: no time limit
+            let snap = await Snapshot.take(sims: false, policy: false, unlimited: true)
             let busy: String?
             if let job {
                 let st = snap.state
@@ -218,7 +236,8 @@ struct WaitCommand: AsyncParsableCommand {
                     ?? st.leases.first { $0.id == job }.map { "\($0.holder) (has \($0.name))" }
             } else if !snap.idle {
                 var parts = snap.state.running.map { "#\($0.id) \($0.label)" }
-                if !snap.state.waiting.isEmpty { parts.append("\(snap.state.waiting.count) waiting") }
+                // Only the jobs: a wait to borrow a simulator is not waited for here (Snapshot.idle)
+                if let jobs = Format.plural(snap.counts.waitingJobs, "job") { parts.append("\(jobs) waiting") }
                 parts += ProcTable.collapsed(snap.foreign).map { "\($0.displayName) pid \($0.pid) outside xq" }
                 busy = parts.joined(separator: ", ")
             } else {
@@ -379,7 +398,11 @@ struct HistoryCommand: ParsableCommand {
     @Argument(help: "How many to show.")
     var count = 20
 
+    @Flag(help: "Write them as one JSON object (the same shape as recent jobs in xq status --json).")
+    var json = false
+
     func run() throws {
+        if json { return output(jsonText(HistoryReport(Store.readState(), count: count))) }
         let h = Store.readState().history.suffix(count)
         for d in h { output(Format.historyLine(d)) }
         if h.isEmpty { say("no history yet") }

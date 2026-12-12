@@ -478,16 +478,18 @@ public enum AdmitWaits {
 
     /// Reads the queue with fresh facts: the head's blocker and each simulator wait's step. ps runs only when
     /// something waits, and simctl only when someone waits for a simulator.
-    /// within: a time limit for ps and simctl (nil: none); nil when they gave no answer within it
+    /// within: a time limit for ps and simctl (nil: none); nil when they gave no answer within it. They go through
+    /// Probes.current, so debug builds can make them stuck (XQ_FAKE_STUCK)
     public static func picture(state st: State, config cfg: Config, within limit: Duration? = nil) async -> Picture? {
         let now = Date()
         guard Policy.byAgent(cfg), !st.waiting.isEmpty || !st.simWaits.isEmpty else {
             return Picture(state: st, config: cfg, headBlocker: nil, simSteps: [:], sims: [], taken: now)
         }
-        let facts = Facts.current
+        let probes = Probes.current
         let listSims = !st.simWaits.isEmpty
-        guard let (procs, sims) = await within(limit, { (await facts.processes(), listSims ? await facts.simulators() : []) })
+        guard let facts = await TimeLimit.run(limit, { (await probes.processes(), listSims ? await probes.simulators() : []) })
         else { return nil }
+        let (procs, sims) = facts
         let head = st.waiting.first.flatMap {
             Scheduler.blocker(for: $0.id, state: st, procs: procs, config: cfg, resources: { Resources.current() }, now: now)
         }
@@ -499,29 +501,6 @@ public enum AdmitWaits {
             }
         }
         return Picture(state: st, config: cfg, headBlocker: head, simSteps: steps, sims: sims, taken: now)
-    }
-
-    /// Where a look gets the processes and the simulators. Tests make them stuck
-    struct Facts: Sendable {
-        var processes: @Sendable () async -> ProcTable = { await ProcTable.current() }
-        var simulators: @Sendable () async -> [Sim] = { await Sims.list() }
-        @TaskLocal static var current = Facts()
-    }
-
-    /// body's result, or nil when it gives none within limit (nil: no limit). Then body's task is cancelled, which
-    /// ends the command it runs (swift-subprocess tears it down)
-    static func within<T: Sendable>(_ limit: Duration?, _ body: @escaping @Sendable () async -> T) async -> T? {
-        guard let limit else { return await body() }
-        return await withTaskGroup(of: T?.self) { group in
-            group.addTask { await body() }
-            group.addTask {
-                try? await Task.sleep(for: limit)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
     }
 
     /// The parts of the state that bear on admits: what a running job measures every few seconds (its usage) is left
@@ -559,7 +538,7 @@ public enum AdmitWaits {
                 // second or two). If it would, the call ends there, saying that it does not know
                 let left = deadline.map { Duration.milliseconds(max(1_000, Int($0.timeIntervalSinceNow * 1_000))) }
                 guard let fresh = await picture(state: st, config: cfg, within: left) else {
-                    Log.queue.notice("wait for an admit: ps or simctl gave no answer before the deadline")
+                    Log.probes.notice("wait for an admit: ps or simctl gave no answer before the deadline")
                     var a = Answer(reason: .deadline, policy: Policy.name(cfg), all: scope.anchor == nil, waits: [], unknown: [],
                                    others: [], changes: [], cursor: cursor ?? Cursor(state: st, time: Date(), seen: []), taken: Date())
                     a.late = true

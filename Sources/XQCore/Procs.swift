@@ -103,6 +103,9 @@ public struct ProcTable: Sendable {
         return true
     }
 
+    /// current() for display, one ps at a time (Probes.processes)
+    static let oneAtATime = OneAtATime { await ProcTable.current() }
+
     /// Current processes (/bin/ps -axo pid=,ppid=,etime=,%cpu=,rss=,args=)
     public static func current() async -> ProcTable {
         let t = Date()

@@ -82,7 +82,7 @@ test uses a scratch `XQ_HOME` and fake simulators:
 
 | Path | What is there |
 |---|---|
-| `Sources/XQCore/` | Everything that is not UI. The model and the state file (`Model`, `Store`), where settings and policy scripts are found (`Settings`), the queue rules (`Scheduler`, `Planner`), policies (`Policy`), admit, hold, front, cancel and manual leases (`Control`), the MCP server of `xq mcp` and its tools (`MCPServer`), the process table (`Procs`), machine measurements (`Resources`), simulators (`Sims`), Xcode selection (`Xcode`), what `xq status` shows (`Snapshot`) and the loggers (`Log`) |
+| `Sources/XQCore/` | Everything that is not UI. The model and the state file (`Model`, `Store`), where settings and policy scripts are found (`Settings`), the queue rules (`Scheduler`, `Planner`), policies (`Policy`), admit, hold, front, cancel and manual leases (`Control`), the MCP server of `xq mcp` and its tools (`MCPServer`), the process table (`Procs`), machine measurements (`Resources`), simulators (`Sims`), Xcode selection (`Xcode`), what `xq status` shows (`Snapshot`) and its JSON (`StatusReport`), and the loggers (`Log`) |
 | `Sources/xq/` | The command-line tool, one file per group of subcommands (swift-argument-parser) |
 | `Sources/XQMenu/` | The SwiftUI menu bar app |
 | `Tests/XQCoreTests/` | Tests for XQCore, and for the `xq` command through `CLI` (`CLIHarness.swift`) |

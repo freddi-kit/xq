@@ -118,6 +118,12 @@ import Testing
         let items = try #require(mcp.json["waitingForAdmit"] as? [[String: Any]])
         #expect(items.map { $0["id"] as? Int } == [2])
         _ = try XQMCP.value(mcp.json)
+        // The same list in xq status --json (StatusReport), with the words of the text
+        let json = try #require(StatusReport(snap, now: now).waitingForAdmit?.first)
+        #expect(json.kind == "job" && json.project == "MyApp" && json.seconds == 120 && json.text == "#2 MyApp sample build (2 min)")
+        #expect(items[0]["text"] as? String == json.text && items[0]["kind"] as? String == "job")
+        #expect(try StatusReport.decoder.decode(StatusReport.self, from: Data(try StatusReport.text(StatusReport(snap, now: now)).utf8))
+                .waitingForAdmit?.map(\.id) == [2])
 
         // Nothing waits: said so, under the agent policy only
         let idle = await Snapshot.make(state: State(), config: agent, procs: ProcTable([]), sims: [], resources: Self.roomy, now: now)
@@ -125,6 +131,7 @@ import Testing
         let cores = await Snapshot.make(state: s, config: Config(), procs: procs, sims: [], resources: Self.roomy, now: now)
         #expect(AdmitWaits.line(cores) == nil && !Format.report(cores).contains("Waiting for an admit"))
         #expect(XQMCP.status(cores, history: 0, now: now).json["waitingForAdmit"] == nil)
+        #expect(StatusReport(cores, now: now).waitingForAdmit == nil, "left out under another policy")
         // A wait for a simulator, without the simulators listed, is not checked
         var withWait = State()
         withWait.simWaits = [SimWait(id: 1, udid: Self.iPhone.udid, name: "iPhone 17e", label: "x", waiter: 1, owner: nil, minutes: 1)]
@@ -481,7 +488,7 @@ import Testing
     @Test func aStuckPsDoesNotOverrunTheDeadline() async throws {
         let home = try scratch(#"{"watch": ["no-such-process"], "policy": "agent", "slots": 1}"#)
         defer { try? FileManager.default.removeItem(at: home) }
-        var stuck = AdmitWaits.Facts()
+        var stuck = StatusProbes()
         stuck.processes = {
             try? await Task.sleep(for: .seconds(86_400))
             return ProcTable([])
@@ -495,7 +502,7 @@ import Testing
             }
             let given = AdmitWaits.Cursor(time: Date(), seen: [2], lastDone: 0, returned: (Date(timeIntervalSince1970: 0), []))
             let start = ContinuousClock.now
-            let a = await AdmitWaits.Facts.$current.withValue(stuck) {
+            let a = await StatusProbes.$current.withValue(stuck) {
                 await AdmitWaits.wait(scope: .everyone, cursor: given, until: Date().addingTimeInterval(1))
             }
             #expect(ContinuousClock.now - start < .seconds(10), "not past the deadline by more than the grace")
@@ -505,7 +512,7 @@ import Testing
                                 "Not known what waits for an admit: ps or simctl gave no answer before the deadline."])
             #expect(a.json["late"] as? Bool == true)
             // The MCP tool says the same, and still gives the cursor
-            let tool = await AdmitWaits.Facts.$current.withValue(stuck) { await XQMCP.call("wait_for_admit", ["wait": 1]) }
+            let tool = await StatusProbes.$current.withValue(stuck) { await XQMCP.call("wait_for_admit", ["wait": 1]) }
             #expect(tool.structuredContent?.objectValue?["late"] == true, "\(text(tool))")
             #expect(text(tool).contains("Not known what waits for an admit"))
         }

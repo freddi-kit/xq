@@ -17,6 +17,11 @@ func output(_ s: String) {
     FileHandle.standardOutput.write(Data((s + "\n").utf8))
 }
 
+/// The JSON of --json (pretty, keys sorted), or a failure if it cannot be written
+func jsonText(_ value: some Encodable) -> String {
+    do { return try StatusReport.text(value) } catch { fail("cannot write the JSON: \(error)") }
+}
+
 func fail(_ s: String, code: Int32 = 2) -> Never {
     Log.cli.error("\(s, privacy: .public) (exit \(code, privacy: .public))")
     FileHandle.standardError.write(Data(("[xq] " + s + "\n").utf8))

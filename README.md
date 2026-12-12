@@ -151,19 +151,19 @@ and says why (see
 | `xq take [--label L] [--sim <simulator>] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Wait for a turn and hold it, and the simulators (`--sim all` for every one, none booted), without a command. Prints the job number (see [below](#working-in-xcode)). `--no-wait` fails at once if the turn cannot start now |
 | `xq give [N] [--force]` | Give back your own turn taken with `xq take` (default: the one held by this shell). `--force` for someone else's |
 | `xq guide` | How an agent (or you) should work through xq, in Markdown; the MCP tool `guide` returns the same |
-| `xq status` (`st`) | Running and waiting jobs, the machine, simulators, recent jobs |
-| `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
+| `xq status [--json] [--fast]` (`st`) | The machine, running jobs, everything that waits (jobs, then waits to borrow a simulator: `Waiting: 2 (1 job, 1 simulator)`), simulators, recent jobs. A job that uses a simulator loan shows it on its line (`iPhone 17e (uses loan #10)`), so the two count as one (see [What runs and what waits](docs/how-it-works.md#what-runs-and-what-waits-one-count)). Answers within a few seconds however busy the Mac is (see [A status on a very busy Mac](docs/how-it-works.md#a-status-on-a-very-busy-mac)). `--fast` skips the CPU sample, `simctl` and the policy script, and shows the last list of simulators. `--json` writes the same as one JSON object with stable field names, for scripts (see [Machine-readable status](docs/how-it-works.md#machine-readable-status-xq-status---json)) |
+| `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans, and waits to borrow a simulator, do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
 | `xq wait --admit [--cursor C] [--follow] [--owner PID \| --all] [--timeout S]` | Under the `agent` policy: wait until something of yours waits for an admit, or something ends while it does; prints one line per item and change (see [Knowing what waits for an admit](docs/policies.md#knowing-what-waits-for-an-admit)) |
 | `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please). A turn is taken back without a signal |
 | `xq front N` | Move a waiting job to the front of the queue |
 | `xq admit N [--reason R]` | Let a waiting job start without the room check (see [Admit and hold](docs/policies.md#admit-and-hold)) |
 | `xq hold N --reason R` | Keep a waiting job waiting, with a reason, until `xq admit` or `xq release` |
 | `xq release N` | Clear an admit or a hold |
-| `xq sim list` | All simulators and who has them |
+| `xq sim list [--json]` | All simulators and who has them |
 | `xq sim take <simulator> [--label L] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Borrow a simulator by hand (recording, manual testing). Waits in the simulator's own line (`--no-wait` fails instead), then prints the UDID, and its number on stderr |
 | `xq sim give <number or simulator> [--force]` | Return one you borrowed, or withdraw your wait for one, by the number `xq sim take` printed or by the simulator (`--force` for one a job or someone else holds or waits for) |
 | `xq sim idle` / `xq sim tidy [--yes]` | Shut down unused simulators now |
-| `xq history [N]` | Finished jobs, how long they took, their CPU and memory, and the policy that let them in |
+| `xq history [N] [--json]` | Finished jobs, how long they took, their CPU and memory, and the policy that let them in |
 | `xq xcode` | Which Xcode xq would use and why |
 | `xq policy [list \| use <name> [--project] \| check [name]]` | List, choose and try policies |
 | `xq config [show \| list \| use <name> \| new <name> \| init \| path]` | Show and switch config files. `init` makes a project's `.xq/` folder |
@@ -260,7 +260,8 @@ xcrun simctl ui "$udid" appearance dark
 ```
 
 The `xq run` says
-`note simHeld: iPhone 17e is already yours (lent to #10 MyApp UI tests), so the job uses it as it is`. A job the
+`note simHeld: iPhone 17e is already yours (lent to #10 MyApp UI tests), so the job uses it as it is`. `xq status`
+and the menu bar show the loan with the job (`iPhone 17e (uses loan #10)`) and count the two as one test run. A job the
 script queues does not wait behind someone else's job that waits for the script's simulator, as long as it does not
 use that simulator itself.
 
@@ -320,7 +321,7 @@ The agent then has these tools:
 
 | Tool | What it does |
 |---|---|
-| `status` | The same as `xq status`, as text and as JSON: the machine, running and waiting jobs and why the first one waits, programs outside xq, simulators, recent jobs. Under the `agent` policy, it starts with what waits for an admit |
+| `status` | The same as `xq status`, as text and as JSON (the object of `xq status --json`, as structured content): the machine, running and waiting jobs and why the first one waits, waits to borrow a simulator (`simulatorWaits`), how many run and wait (`counts`), programs outside xq, simulators, recent jobs. What gave no answer in time is named in `late`; `fast` is `xq status --fast`. Under the `agent` policy, it starts with what waits for an admit (JSON: `waitingForAdmit`) |
 | `wait_for_admit` | Under the `agent` policy, wait (up to `wait` seconds) until something of the agent's waits for an admit, or something ends while it does; the same as `xq wait --admit` |
 | `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, and the full `ctx` |
 | `history` | Finished jobs |

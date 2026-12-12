@@ -552,13 +552,16 @@ import Testing
         try send(input, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
         let tools = ((try await answer(2, in: lines))["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
         #expect(tools.compactMap { $0["name"] as? String } == XQMCP.tools.map(\.name))
+        let declared = (tools.first { $0["name"] as? String == "status" }?["outputSchema"] as? [String: Any])?["required"] as? [String]
+        #expect(declared?.contains("counts") == true, "status declares its output schema")
 
         try send(input, ["jsonrpc": "2.0", "id": 3, "method": "tools/call",
                          "params": ["name": "status", "arguments": ["simulators": false]] as [String: Any]])
         let status = try #require((try await answer(3, in: lines))["result"] as? [String: Any])
         #expect(status["isError"] as? Bool != true)
         let structured = try #require(status["structuredContent"] as? [String: Any])
-        #expect(structured["policy"] as? String == "cores")
+        #expect(structured["policy"] as? String == "cores" && structured["schema"] as? Int == StatusReport.schemaVersion)
+        #expect(structured["simulators"] == nil && structured["restartNeeded"] as? Bool == false)
         #expect((structured["waiting"] as? [Any])?.isEmpty == true && (structured["running"] as? [Any])?.isEmpty == true)
         #expect(((status["content"] as? [[String: Any]])?.first?["text"] as? String)?.hasPrefix("xq \(XQVersion.current) (MCP server)\nMachine:") == true)
 

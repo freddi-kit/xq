@@ -14,8 +14,14 @@ struct SimCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "All simulators and who borrowed them.")
 
+        @Flag(help: "Write them as one JSON object (the same shape as simulators in xq status --json).")
+        var json = false
+
         func run() async throws {
             let snap = await Snapshot.take(policy: false)
+            // On stderr, so the JSON or the lines on stdout stay as they are
+            notOwnList(snap)
+            if json { return output(jsonText(SimListReport(snap))) }
             for s in snap.sims { output(Format.simLine(s, in: snap)) }
         }
     }
@@ -130,11 +136,7 @@ struct SimCommand: AsyncParsableCommand {
                     say("#\(old) lost its place in the line for \(sim.name) (an older xq rewrote the state); waiting again as #\(w.id)")
                     last = ""
                 case .waiting, .room:
-                    let why = switch step {
-                    case .room(let b): "booting it waits for room: \(b.text)"
-                    case .waiting(let why): why
-                    default: ""
-                    }
+                    let why = step.why?.text ?? ""
                     if noWait {
                         _ = try? Lending.cancel(w.id, by: "--no-wait")
                         fail("\(sim.name) cannot be lent now: \(why)", code: 1)
@@ -205,6 +207,7 @@ struct SimCommand: AsyncParsableCommand {
             let stopped = await Sims.shutdownIdle(sims: await Sims.list())
             for s in stopped { say("shut down: \(s.name) (\(s.os)) \(s.udid.prefix(8))") }
             let snap = await Snapshot.take(policy: false)
+            notOwnList(snap)
             for s in snap.sims where s.booted { output(Format.simLine(s, in: snap)) }
         }
     }
@@ -217,7 +220,8 @@ struct SimCommand: AsyncParsableCommand {
         var yes = false
 
         func run() async throws {
-            let snap = await Snapshot.take(policy: false)
+            // What is shut down must rest on a real list and a real process table: no time limit, no kept list
+            let snap = await Snapshot.take(policy: false, unlimited: true)
             if !snap.idle { fail("jobs are running or waiting, so nothing is shut down (see xq status)", code: 1) }
             let leased = Set(snap.state.leases.map(\.udid))
             let targets = snap.sims.filter { $0.booted && !leased.contains($0.udid) && !snap.config.keepBooted.contains($0.udid) }
@@ -234,6 +238,13 @@ struct SimCommand: AsyncParsableCommand {
             if !yes { say("listed only. To shut them down: xq sim tidy --yes") }
         }
     }
+}
+
+/// Says so (on stderr, so the lines scripts read stay as they are) when the simulators shown are not a list made
+/// just now, or when ps gave no answer, so that who uses a simulator outside xq is unknown
+func notOwnList(_ snap: Snapshot) {
+    if let note = snap.simsNote ?? snap.noSimsText { say("simulators: \(note)") }
+    if let note = snap.processesNote { say("processes: \(note)") }
 }
 
 /// The number of the wait a signal withdraws (it changes if the wait has to get in line again)
