@@ -88,8 +88,10 @@ struct WaitCommand: AsyncParsableCommand {
 
             With --admit (under the agent policy): waits until something of yours waits for an admit (a job or turn \
             at the head of the queue, or the boot of a simulator for a loan), until something of yours that the \
-            cursor saw waiting for one no longer does, or until, while something of yours waits for one, a running \
-            job or turn ends or a simulator is given back. Then it prints one line per item \
+            cursor saw waiting for one no longer does, until, while something of yours waits for one, a running \
+            job or turn ends or a simulator is given back, or until something of yours that the cursor knew starts, \
+            is lent its simulator, ends or leaves the queue (admitted by anyone, seen waiting or not). While ps \
+            gives no answer (a very busy Mac), it still tells what of yours started, ended or left. Then it prints one line per item \
             that waits for an admit and per change, says on standard error how to wait for the next change (with \
             --cursor), and exits 0. Without --cursor, it returns at once if something already waits. Yours are the \
             items started under the first process above this one that is not a shell: the agent, for a command an \
@@ -99,7 +101,7 @@ struct WaitCommand: AsyncParsableCommand {
             Examples:
               xq wait --admit
               xq wait --admit --follow
-              xq wait --admit --cursor "1765520000.250;31;30;1765519990;AAAA1111"
+              xq wait --admit --cursor "1765520000.250;31;30;1765519990;AAAA1111;30r,31w"
             """)
 
     @Argument(help: "Wait only for this number (a job, a turn, or a simulator loan).")

@@ -93,7 +93,8 @@ public enum AgentGuide {
         shell as its parent), take, or sim_take. Not with `&` or `nohup` in a shell that exits at once: xq tells \
         whose a job is by the processes above it, and then it can only say "owner unknown".
         2. Call wait_for_admit (from a shell: `xq wait --admit`). It returns when something of yours starts or stops \
-        waiting for an admit, when something ends while it waits (a job or turn, or a simulator given back), or \
+        waiting for an admit, when something ends while it waits (a job or turn, or a simulator given back), when \
+        something of yours starts, ends or leaves the queue (also when someone else admitted it, from the menu say), or \
         after `wait` seconds (up to 600; a long call is fine). It lists what waits for an admit (number, label, how long), what \
         else of yours waits and why, and what changed.
         3. Read explain (`job: <number>`) and status for the figures: the machine, what runs, what the built-in \

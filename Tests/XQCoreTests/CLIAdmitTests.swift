@@ -14,7 +14,7 @@ import Testing
 
     /// The cursor that xq wait --admit printed on standard error
     func cursor(_ err: String) throws -> String {
-        let r = try #require(err.range(of: #"--cursor "[0-9A-Fa-f.;,-]+""#, options: .regularExpression))
+        let r = try #require(err.range(of: #"--cursor "[0-9A-Fa-frw.;,-]+""#, options: .regularExpression))
         return String(err[r].dropFirst("--cursor \"".count).dropLast())
     }
 
@@ -82,7 +82,8 @@ import Testing
         #expect(await pending.finish(seconds: 90) == 0)
         #expect(pending.out.contains("waits for an admit: #3 Sketchbook ("), "\(pending.out)\(pending.err)")
         #expect(pending.out.contains("changed: #1 Widgets (Widgets) ended: succeeded after "))
-        #expect(pending.err.hasPrefix("[xq] Something ended while something waits for an admit.\n"))
+        // #1 is the caller's own job
+        #expect(pending.err.hasPrefix("[xq] Something of yours started, ended or left.\n"))
 
         // Another owner's: only with --all
         let owner = try await F.Sleeper()

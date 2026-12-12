@@ -200,6 +200,16 @@ import Testing
         #expect(full.text == "1765520000.000;31;12;1765519990;AAAA1111,BBBB1111")
         #expect(AdmitWaits.Cursor(full.text) == full)
         #expect(AdmitWaits.Cursor(state: State(), time: at, seen: []).text == "1765519990.000;;0;0;")
+        // The caller's items, and whether each ran or waited
+        let mine = AdmitWaits.Cursor(state: s, time: Date(timeIntervalSince1970: 1_765_520_000), seen: [31],
+                                     mine: [31: .waiting, 30: .running, 33: .waiting])
+        #expect(mine.text == "1765520000.000;31;12;1765519990;AAAA1111,BBBB1111;30r,31w,33w")
+        #expect(AdmitWaits.Cursor(mine.text) == mine)
+        #expect(AdmitWaits.Cursor("1765520000;;0;0;;")?.mine == [:])
+        #expect(AdmitWaits.Cursor("1765520000;;0;0;")?.mine == nil)
+        for bad in ["1;2;3;4;;x", "1;2;3;4;;12", "1;2;3;4;;w", "1;2;3;4;;1w;"] {
+            #expect(AdmitWaits.Cursor(bad) == nil, "\(bad)")
+        }
     }
 
     /// The state keeps times in whole seconds: what ended or was given back in the same second as the read still
@@ -294,6 +304,69 @@ import Testing
         let back = AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree,
                                    cursor: AdmitWaits.Cursor(time: now, seen: []), deadlinePassed: false)
         #expect(back.reason == .waits)
+    }
+
+    /// An item of the caller's admitted before any look saw it wait for an admit (from the menu, while ps was slow):
+    /// what became of it is still answered, from what the cursor knew was the caller's
+    @Test func whatBecameOfMyItemsIsAnsweredWithoutSeeingThemWait() {
+        let now = Date()
+        var s = queue(now: now)
+        s.jobs.removeLast()
+        // The person's job #4 (xq run 201) waits too
+        s.jobs.append(Job(id: 4, label: "Notes build", cwd: "/Users/u/Notes", argv: ["xcodebuild", "build"], wrapperPid: 201,
+                          sims: [], created: now))
+        // A cursor from a look that did not see #2 wait for an admit
+        let first = AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree,
+                                    cursor: AdmitWaits.Cursor(state: s, time: now, seen: [2]), deadlinePassed: false)
+        #expect(first.cursor.mine == [1: .running, 2: .waiting])
+        var cursor = first.cursor
+        cursor.seen = []
+        // #2 is admitted from the menu and starts, and so does the person's #4
+        _ = s.decide(2, .init(kind: .admit, reason: nil, by: "menu"))
+        Scheduler.start(2, in: &s, sims: [], now: now)
+        Scheduler.start(4, in: &s, sims: [], now: now)
+        let started = AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree, cursor: cursor, deadlinePassed: false)
+        #expect(started.reason == .changed)
+        #expect(started.changes.map(\.text) == ["#2 MyApp sample build started (admitted (menu))"])
+        #expect(started.lines.first == "Something of yours started, ended or left.")
+        #expect(started.cursor.mine == [1: .running, 2: .running])
+        // Nothing more: nothing to answer
+        #expect(AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree, cursor: started.cursor,
+                                deadlinePassed: false).reason == nil)
+        // It ends, with nothing of the caller's waiting for an admit: answered all the same
+        Scheduler.finish(2, status: 0, in: &s, now: now.addingTimeInterval(11))
+        let ended = AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree, cursor: started.cursor, deadlinePassed: false)
+        #expect(ended.reason == .changed)
+        #expect(ended.changes.map(\.text) == ["#2 MyApp sample build (MyApp) ended: succeeded after 11 sec"])
+        #expect(ended.lines.first == "Something of yours started, ended or left.")
+        // The person's #4 ending is not the caller's
+        let all = AdmitWaits.Cursor(state: s, time: now, seen: [], mine: [4: .running])
+        Scheduler.finish(4, status: 0, in: &s, now: now.addingTimeInterval(12))
+        #expect(AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree, cursor: ended.cursor,
+                                deadlinePassed: false).reason == nil)
+        // With all, it is
+        let everyone = AdmitWaits.look(picture(s, now: now), scope: .everyone, lineage: Self.tree, cursor: all,
+                                       deadlinePassed: false)
+        #expect(everyone.reason == .changed && everyone.lines.first == "Something started, ended or left.")
+        // One of the caller's that leaves the queue without running, and a simulator wait whose loan begins
+        var t = queue(now: now)
+        t.simWaits = [SimWait(id: 5, udid: Self.iPhone.udid, name: "iPhone 17e", label: "Sketchbook screenshots", waiter: 110,
+                              owner: nil, minutes: 60, since: now)]
+        let before = AdmitWaits.Cursor(state: t, time: now, seen: [], mine: [2: .waiting, 3: .waiting, 5: .waiting])
+        t.record(t.jobs[2], status: nil, at: now)
+        t.jobs.removeLast()
+        t.simWaits = []
+        t.leases = [Lease(udid: Self.iPhone.udid, name: "iPhone 17e", label: "Sketchbook screenshots", id: 5)]
+        let moved = AdmitWaits.look(picture(t, now: now), scope: me, lineage: Self.tree, cursor: before, deadlinePassed: false)
+        #expect(moved.reason == .waits, "#2 waits for an admit, which was not seen")
+        #expect(moved.changes.map(\.text) == ["#3 Sketchbook build left the queue: cancelled",
+                                               "#5 Sketchbook screenshots: iPhone 17e is lent to it"])
+        #expect(moved.changes.map(\.kind) == ["left", "lent"])
+        // A cursor of an older xq (without mine) tells none of this
+        var old = before
+        old.mine = nil
+        #expect(AdmitWaits.look(picture(t, now: now), scope: me, lineage: Self.tree, cursor: old, deadlinePassed: false)
+            .changes.filter { ["left", "lent"].contains($0.kind) }.isEmpty)
     }
 
     @Test func otherPeoplesItemsAndOrphans() {
@@ -515,6 +588,49 @@ import Testing
             let tool = await StatusProbes.$current.withValue(stuck) { await XQMCP.call("wait_for_admit", ["wait": 1]) }
             #expect(tool.structuredContent?.objectValue?["late"] == true, "\(text(tool))")
             #expect(text(tool).contains("Not known what waits for an admit"))
+        }
+    }
+
+    /// ps that never answers, with no deadline (xq wait --admit without --timeout): one of the caller's jobs ending
+    /// is still answered, from the state file alone
+    @Test func aStuckPsStillTellsWhatEnded() async throws {
+        let home = try scratch(#"{"watch": ["no-such-process"], "policy": "agent", "slots": 1}"#)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var stuck = StatusProbes()
+        stuck.processes = {
+            try? await Task.sleep(for: .seconds(86_400))
+            return ProcTable([])
+        }
+        try await Store.$home.withValue(home) {
+            let now = Date()
+            try Store.update { s in
+                s.jobs = [Job(id: 1, label: "Widgets tests", cwd: "/Users/u/Widgets", argv: ["sleep", "30"], wrapperPid: getpid(), sims: []),
+                          Job(id: 2, label: "MyApp sample build", cwd: "/Users/u/MyApp", argv: ["sleep", "30"], wrapperPid: getpid(), sims: []),
+                          Job(id: 3, label: "Sketchbook build", cwd: "/Users/u/Sketchbook", argv: ["sleep", "30"], wrapperPid: getpid(), sims: [])]
+                s.nextId = 4
+                Scheduler.start(1, in: &s, sims: [], now: now.addingTimeInterval(-60))
+                // #2 was admitted from the menu, ran and ended
+                Scheduler.start(2, in: &s, sims: [], now: now.addingTimeInterval(-11))
+                Scheduler.finish(2, status: 0, in: &s, now: now)
+            }
+            let given = AdmitWaits.Cursor(time: now.addingTimeInterval(-20), seen: [], lastDone: 0,
+                                          returned: (Date(timeIntervalSince1970: 0), []), mine: [1: .running, 2: .waiting])
+            let start = ContinuousClock.now
+            let a = await StatusProbes.$current.withValue(stuck) {
+                await AdmitWaits.wait(scope: .everyone, cursor: given, until: nil, lookLimit: .seconds(1))
+            }
+            #expect(ContinuousClock.now - start < .seconds(10))
+            #expect(a.reason == .changed && a.late)
+            #expect(a.changes.map(\.text) == ["#2 MyApp sample build (MyApp) ended: succeeded after 11 sec"])
+            #expect(a.lines == ["Something started, ended or left.",
+                                "Not known what waits for an admit: ps or simctl gave no answer before the deadline.",
+                                "Changed: #2 MyApp sample build (MyApp) ended: succeeded after 11 sec"])
+            #expect(a.cursor.mine == [1: .running, 3: .waiting] && a.cursor.lastDone == 2)
+            // Nothing more to tell: with a deadline, the call ends there, saying that it does not know
+            let b = await StatusProbes.$current.withValue(stuck) {
+                await AdmitWaits.wait(scope: .everyone, cursor: a.cursor, until: Date().addingTimeInterval(2), lookLimit: .seconds(1))
+            }
+            #expect(b.reason == .deadline && b.late && b.changes.isEmpty && b.cursor == a.cursor)
         }
     }
 
