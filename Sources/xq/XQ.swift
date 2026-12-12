@@ -46,10 +46,20 @@ struct XQ: AsyncParsableCommand {
 
 struct StatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.", aliases: ["st"])
+        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.",
+        discussion: """
+            It answers within a few seconds, however busy the Mac is: the CPU sample, ps, simctl, a policy script \
+            and the lock of the state each have a time limit. What gave no answer in time is said so in its place \
+            (`CPU unknown (took too long)`, `Simulators (as of 42 sec ago, simctl took too long):`), and \
+            `xq log --category probes` shows which one it was.
+            """,
+        aliases: ["st"])
+
+    @Flag(help: "Skip the CPU sample, simctl and the policy script: the simulators are the last list xq kept, with its age.")
+    var fast = false
 
     func run() async throws {
-        output(Format.report(await Snapshot.take()))
+        output(Format.report(await Snapshot.take(fast: fast)))
     }
 }
 
@@ -108,7 +118,8 @@ struct WaitCommand: AsyncParsableCommand {
             }
         }
         while true {
-            let snap = await Snapshot.take(sims: false, policy: false)
+            // What this decides (the queue is empty) must rest on a real process table: no time limit
+            let snap = await Snapshot.take(sims: false, policy: false, unlimited: true)
             let busy: String?
             if let job {
                 let st = snap.state

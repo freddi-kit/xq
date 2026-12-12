@@ -28,8 +28,11 @@ public enum Log {
     public static let cli = Logger(subsystem: subsystem, category: "cli")
     /// The MCP server (xq mcp): connections and every tool call
     public static let mcp = Logger(subsystem: subsystem, category: "mcp")
+    /// What a status asked the Mac (the CPU sample, ps, simctl, a policy script, the lock of the state): how long
+    /// each took, and each that gave no answer within its time limit
+    public static let probes = Logger(subsystem: subsystem, category: "probes")
 
-    public static let categories = ["queue", "tidy", "sims", "policy", "usage", "menu", "cli", "mcp"]
+    public static let categories = ["queue", "tidy", "sims", "policy", "usage", "menu", "cli", "mcp", "probes"]
 
     /// The predicate that selects xq's entries (and one category, if given)
     public static func predicate(category: String? = nil) -> String {

@@ -2,7 +2,7 @@ import Foundation
 import os
 
 /// One simulator (xcrun simctl list devices available -j)
-public struct Sim: Equatable, Sendable {
+public struct Sim: Codable, Equatable, Sendable {
     public var udid: String
     public var name: String
     /// e.g. com.apple.CoreSimulator.SimRuntime.iOS-27-0

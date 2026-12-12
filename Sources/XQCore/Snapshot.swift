@@ -29,28 +29,103 @@ public struct Snapshot: Sendable {
     /// The process table this snapshot was made from (reused for idle simulator shutdown)
     public var procs = ProcTable([])
 
-    /// Cleans up, then reads (takes the lock). sims: whether to call simctl (a little slow).
+    /// What gave no answer within its time limit (Probes.Limits). The snapshot then shows what it has, and says so:
+    /// no CPU value, no processes (nothing counts as running outside xq, and nothing was tidied), the kept list of
+    /// simulators (simsAsOf), the built-in rule instead of the policy script, the state as it is, not tidied
+    public var late: Set<Probes.Probe> = []
+    /// What the caller chose not to ask (xq status --fast)
+    public var skipped: Set<Probes.Probe> = []
+    /// Set when sims is not this snapshot's own list but the kept one (SimCache): when that one was asked for
+    public var simsAsOf: Date?
+
+    /// Reads for display: cleans up, then reads. Every probe has a time limit (Probes.Limits), and they run side by
+    /// side, so this returns within a few seconds whatever happens; what is missing is in `late`.
+    /// sims: whether to call simctl (a little slow).
     /// light: skip the CPU measurement and the policy (for the menu bar icon while the menu is closed).
     /// policy: whether to ask the policy about the next job (commands that do not show it skip it).
+    /// fast: skip the CPU measurement, simctl (the kept list is shown) and the policy.
+    /// unlimited: no time limits and no kept list. For a caller that acts on the answer (xq wait, xq sim tidy): it
+    /// waits for ps and simctl themselves, as before.
     /// The policy is asked after the lock is released, so a slow script never blocks the queue
     public static func take(sims includeSims: Bool = true, previousSims: [Sim] = [], light: Bool = false,
-                            policy: Bool? = nil) async -> Snapshot {
-        async let measuring: Resources = light ? Resources.current() : await Resources.measured()
-        let procs = await ProcTable.current()
-        let machine = await measuring
-        let state = (try? Store.update { s -> State in
-            Scheduler.tidy(&s, procs: procs)
-            return s
-        }) ?? Store.readState()
-        let sims = includeSims ? await Sims.list() : previousSims
+                            policy: Bool? = nil, fast: Bool = false, unlimited: Bool = false) async -> Snapshot {
+        let probes = Probes.current
+        let limits: Probes.Limits? = unlimited ? nil : probes.limits
+        let asked = Date()
+        var late: Set<Probes.Probe> = []
+        var took: [String] = []
+        async let measuring = light || fast ? nil : Probes.timed(.cpu, limits?.cpu, probes.cpu)
+        async let listing = includeSims && !fast ? Probes.timed(.simulators, limits?.simulators, probes.simulators) : nil
+        let table = await Probes.timed(.processes, limits?.processes, probes.processes)
+        took.append("ps \(table.ms) ms")
+        // Without a process table nothing is known to be dead: tidy then only ends what ran out of time
+        let procs = table.value ?? ProcTable([])
+        if table.value == nil { late.insert(.processes) }
+        var machine = Resources.current()
+        if let cpu = await measuring {
+            took.append("CPU sample \(cpu.ms) ms")
+            if let r = cpu.value { machine = r } else { late.insert(.cpu) }
+        }
+        let locking = ContinuousClock.now
+        var tidied: State?
+        do {
+            tidied = try await Store.update(within: limits?.lock) { s -> State in
+                Scheduler.tidy(&s, procs: procs)
+                return s
+            }
+            if tidied == nil {
+                late.insert(.lock)
+                Log.probes.notice("\(Probes.what(.lock), privacy: .public) was not free in time: showing the state as it is, not tidied")
+            }
+        } catch {
+            // The state folder cannot be written (it is read as it is), as before
+        }
+        took.append("lock and tidy \(Int((ContinuousClock.now - locking) / .milliseconds(1))) ms")
+        let state = tidied ?? Store.readState()
+        var sims = previousSims
+        var simsAsOf: Date?
+        let list = await listing
+        if let list {
+            took.append("simctl \(list.ms) ms")
+            if list.value == nil { late.insert(.simulators) }
+        }
+        if includeSims {
+            if let listed = list?.value {
+                sims = listed
+                if !unlimited { SimCache.store(listed, at: asked) }
+            } else if !unlimited, let kept = SimCache.read() {
+                sims = kept.sims
+                simsAsOf = kept.at
+            }
+        }
+        // A script that gives no answer in time: the built-in rule is shown instead
+        var silent = false
+        let limit = limits?.policy
+        let ask = { (c: Config, ctx: [String: Any]) async -> Policy.Outcome in
+            if let o = await Policy.decide(config: c, context: ctx, within: limit, ask: probes.policy) { return o }
+            silent = true
+            return .failed("no answer within \(Format.seconds(limit ?? .zero))")
+        }
+        let asking = ContinuousClock.now
+        let evaluate = (policy ?? !light) && !fast
         var snap = await make(state: state, config: Store.config(), procs: procs, sims: sims, resources: machine,
-                              evaluatePolicy: policy ?? !light)
+                              evaluatePolicy: evaluate, ask: ask)
+        if evaluate, Policy.isCustom(snap.config) { took.append("policy \(Int((ContinuousClock.now - asking) / .milliseconds(1))) ms") }
+        if silent {
+            late.insert(.policy)
+            Log.probes.notice("\(Probes.what(.policy), privacy: .public) gave no answer in time: showing the built-in rule")
+        }
         snap.procs = procs
+        snap.late = late
+        snap.skipped = fast ? [.cpu, .simulators, .policy] : []
+        snap.simsAsOf = simsAsOf
+        Log.probes.debug("snapshot: \(took.joined(separator: ", "), privacy: .public)")
         return snap
     }
 
     public static func make(state: State, config: Config, procs: ProcTable, sims: [Sim], resources: Resources = .current(),
-                            evaluatePolicy: Bool = true, now: Date = Date()) async -> Snapshot {
+                            evaluatePolicy: Bool = true, now: Date = Date(),
+                            ask: (Config, [String: Any]) async -> Policy.Outcome = { await Policy.decide(config: $0, context: $1) }) async -> Snapshot {
         let foreign = procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(state), waiters: Scheduler.waiters(state))
         var inside: [Int: [Proc]] = [:]
         for j in state.running {
@@ -63,8 +138,8 @@ public struct Snapshot: Sendable {
         if evaluatePolicy, Policy.isCustom(config) {
             let job = head
             let builtin = Scheduler.builtinRule(for: job, state: state, procs: procs, config: config, resources: resources, now: now)
-            policy = await Policy.decide(config: config, context: Policy.context(job: job, state: state, procs: procs, config: config,
-                                                                                  resources: resources, builtin: builtin, now: now))
+            policy = await ask(config, Policy.context(job: job, state: state, procs: procs, config: config,
+                                                      resources: resources, builtin: builtin, now: now))
         }
         // An admit or a hold of the head wins over the policy's answer (Scheduler.blocker)
         let decided: Policy.Decision? = if case .decided(let d) = policy { d } else { nil }
@@ -82,7 +157,7 @@ public struct Snapshot: Sendable {
                                                             resources: resources, now: now)
                     let ctx = Policy.context(boot: w, state: state, procs: procs, config: config, resources: resources,
                                              builtin: builtin, now: now)
-                    if case .decided(let d) = await Policy.decide(config: config, context: ctx) { decided = d }
+                    if case .decided(let d) = await ask(config, ctx) { decided = d }
                 }
                 simWaitSteps[w.id] = Lending.blocker(w, state: state, procs: procs, config: config, sims: sims,
                                                      resources: { resources }, policy: decided, now: now)
@@ -110,8 +185,32 @@ public struct Snapshot: Sendable {
         if case .room? = simWaitSteps[w.id] { true } else { false }
     }
 
-    /// Nothing is running or waiting
-    public var idle: Bool { state.jobs.isEmpty && foreign.isEmpty }
+    /// Nothing is running or waiting. Never while the process table is unknown: a build outside xq may be running
+    public var idle: Bool { state.jobs.isEmpty && foreign.isEmpty && !late.contains(.processes) }
+
+    /// The machine line: says so when the CPU sample gave no answer in time
+    public var machineText: String {
+        (late.contains(.cpu) ? "CPU unknown (took too long), " : "") + resources.text
+    }
+
+    /// Set while the process table is unknown: what runs outside xq, and so whether one more job fits, is not known
+    public var processesNote: String? {
+        late.contains(.processes) ? "unknown (ps took too long)" : nil
+    }
+
+    /// Set when there is no list of simulators at all, made just now or kept: why
+    public var noSimsText: String? {
+        if late.contains(.simulators) { return "unknown (simctl took too long)" }
+        return skipped.contains(.simulators) ? "not listed" : nil
+    }
+
+    /// Set when sims is not a list made just now: how old the kept list is, and why it is shown
+    public var simsNote: String? {
+        let why = late.contains(.simulators) ? "simctl took too long" : nil
+        let age = simsAsOf.map { "as of \(Format.since($0, now: taken)) ago" }
+        let parts = [age, why].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
 
     /// Simulators worth showing: booted, leased or waited for, in use outside xq, or named in the settings
     public var notableSims: [Sim] {
@@ -145,6 +244,7 @@ public struct Snapshot: Sendable {
 
     /// Whether the next job (the head of the queue, or an ordinary job if none) could be admitted as one more
     public var roomText: String {
+        if let unknown = processesNote { return "room for one more: " + unknown }
         if let free = freeSlotText { return "room for one more (\(free))" }
         if Policy.byAgent(config) { return agentRoomText }
         let name = Policy.label(config) ?? ""
@@ -157,6 +257,7 @@ public struct Snapshot: Sendable {
 
     /// Whether one more job fits, and why (short, for the menu)
     public var room: (fits: Bool, reason: String) {
+        if processesNote != nil { return (false, "ps took too long: what is running is unknown") }
         if let free = freeSlotText { return (true, free) }
         if Policy.byAgent(config) {
             if let head = state.waiting.first, head.admitted { return (true, "#\(head.id) is admitted") }
@@ -211,6 +312,11 @@ public enum Format {
         if s < 60 { return "\(s) sec" }
         if s < 3_600 { return "\(s / 60) min" }
         return "\(s / 3_600) h \(s % 3_600 / 60) min"
+    }
+
+    /// A time limit: "4 s", "0.5 s"
+    public static func seconds(_ d: Duration) -> String {
+        String(format: "%g s", Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18)
     }
 
     public static func since(_ d: Date?, now: Date = Date()) -> String {
@@ -294,7 +400,7 @@ public enum Format {
     public static func report(_ snap: Snapshot, history: Int = 5) -> String {
         var out: [String] = []
         let st = snap.state
-        out.append("Machine: \(snap.resources.text)")
+        out.append("Machine: \(snap.machineText)")
         out.append("  \(snap.slotText)")
         out.append("  \(snap.roomText)")
         out.append("Running:" + (st.running.isEmpty ? " none" : ""))
@@ -324,14 +430,17 @@ public enum Format {
             if let d = j.decision, why?.kind != "held" { out.append("      \(d.text)") }
             for n in j.notes { out.append("      \(n.line)") }
         }
+        if let unknown = snap.processesNote { out.append("Running outside xq: \(unknown)") }
         if !snap.foreign.isEmpty {
             out.append("Running outside xq:")
             for p in ProcTable.collapsed(snap.foreign) { out.append("  \(p.displayName) pid \(p.pid)  \(duration(p.elapsed))  \(p.args)") }
         }
         let sims = snap.notableSims
         if !sims.isEmpty {
-            out.append("Simulators:")
+            out.append("Simulators" + (snap.simsNote.map { " (\($0))" } ?? "") + ":")
             for s in sims { out.append("  " + simLine(s, in: snap)) }
+        } else if snap.sims.isEmpty, let none = snap.noSimsText {
+            out.append("Simulators: \(none)")
         }
         let recent = st.history.suffix(history).reversed()
         if !recent.isEmpty {

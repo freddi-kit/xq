@@ -72,10 +72,17 @@ public enum XQMCP {
             What xq is doing now, the same as `xq status`: the machine (CPU, memory, pressure, heat), the slots and \
             whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
             admit or hold, programs such as xcodebuild running outside xq, simulators and who has them, and recent \
-            jobs. Read this first.
+            jobs. Read this first. It answers within a few seconds, however busy the Mac is: what gave no answer in \
+            time (the CPU sample, ps, simctl, a policy script) is named in `late`, and the text says so in its place; \
+            simulators are then the last list xq kept (`simulatorsAsOf`). Do not admit a job on a status with `late` \
+            entries: ask again, or use explain, which waits for real answers.
             """,
              inputSchema: schema([
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
+                "fast": ["type": "boolean", "description": """
+                    Skip the CPU sample, simctl and the policy script, like `xq status --fast`: simulators are the \
+                    last list xq kept. Default false.
+                    """],
                 "history": ["type": "integer", "description": "How many recent jobs to include. Default 5."],
              ]), annotations: readOnly),
         takeTool,
@@ -195,7 +202,7 @@ public enum XQMCP {
     static func run(_ name: String, _ a: Arguments) async throws -> Answer {
         switch name {
         case "status":
-            let snap = await Snapshot.take(sims: a.bool("simulators") ?? true)
+            let snap = await Snapshot.take(sims: a.bool("simulators") ?? true, fast: a.bool("fast") ?? false)
             return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy())
         case "explain":
             let id = try a.optionalJob()
@@ -244,10 +251,15 @@ public enum XQMCP {
         case "sim_list":
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
             let limit = snap.config.maxBootedSimulators.map { "at most \($0) simulators booted (\(snap.sims.filter(\.booted).count) now)\n" } ?? ""
-            return Answer(text: snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
-                          json: ["simulators": snap.sims.map { simJSON($0, in: snap) },
-                                 "maxBooted": snap.config.maxBootedSimulators as Any? ?? NSNull(),
-                                 "booted": snap.sims.filter(\.booted).count])
+            // Not a list made just now (simctl or ps gave no answer in time): said first
+            let notes = [(snap.simsNote ?? snap.noSimsText).map { "simulators: \($0)\n" }, snap.processesNote.map { "processes: \($0)\n" }]
+                .compactMap { $0 }.joined()
+            var json: [String: Any] = ["simulators": snap.sims.map { simJSON($0, in: snap) },
+                                       "maxBooted": snap.config.maxBootedSimulators as Any? ?? NSNull(),
+                                       "booted": snap.sims.filter(\.booted).count]
+            for (k, v) in lateJSON(snap) { json[k] = v }
+            return Answer(text: notes + (snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n")),
+                          json: json)
         case "sim_limit":
             if let n = a.int("max") {
                 guard n >= 0 else { throw ToolError("max must be 0 (no limit) or more") }
@@ -323,7 +335,7 @@ public enum XQMCP {
                 "cores": r.cores, "busyCores": r.busyCores as Any? ?? NSNull(), "load1": r.load1,
                 "availableGB": r.availableGB, "totalGB": r.totalGB,
                 "memoryPressure": Resources.pressureWord(r.memoryPressure), "thermal": Resources.thermalWord(r.thermal),
-                "buildCores": snap.buildCores, "ownCores": snap.ownCores, "text": r.text,
+                "buildCores": snap.buildCores, "ownCores": snap.ownCores, "text": snap.machineText,
             ] as [String: Any],
             "version": XQVersion.current,
             "installedVersion": installed ?? XQVersion.current,
@@ -347,9 +359,19 @@ public enum XQMCP {
             "recent": st.history.suffix(history).reversed().map(doneJSON),
         ]
         if !snap.sims.isEmpty { json["simulators"] = snap.notableSims.map { simJSON($0, in: snap) } }
+        for (k, v) in lateJSON(snap) { json[k] = v }
         let version = "xq \(XQVersion.current) (MCP server)"
             + (installed.map { ", but xq was reinstalled since it started (now \($0)): restart the MCP server" } ?? "")
         return Answer(text: version + "\n" + Format.report(snap, history: history), json: json)
+    }
+
+    /// What a snapshot is missing, for the JSON of status and sim_list: `late` names what gave no answer in time
+    /// (cpu, processes, simulators, policy, lock; empty when all answered), and `simulatorsAsOf` is set when the
+    /// simulators are the kept list
+    static func lateJSON(_ snap: Snapshot) -> [String: Any] {
+        var o: [String: Any] = ["late": snap.late.map(\.rawValue).sorted()]
+        if let at = snap.simsAsOf { o["simulatorsAsOf"] = iso(at) }
+        return o
     }
 
     /// Why a job waits (nil: the head of the queue, or an ordinary job to come when nothing waits)

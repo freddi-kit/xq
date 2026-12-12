@@ -107,6 +107,7 @@ them.
 | `state.json`, `state.lock` | The queue, leases, waits for simulators and history. Edited only under the lock. Don't edit it by hand while xq runs |
 | `idle.json` | When each simulator became unused (for idle shutdown) |
 | `returned.json` | When each simulator was last given back (for idle shutdown: apps already running then do not keep it booted) |
+| `last-simulators.json`, `last-simulators.lock` | The last list of simulators, shown when `simctl` does not answer in time (see [A status on a very busy Mac](how-it-works.md#a-status-on-a-very-busy-mac)) |
 
 xq writes its log to Apple's unified logging, not to a file. See [Debugging](how-it-works.md#debugging).
 

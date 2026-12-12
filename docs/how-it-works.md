@@ -578,6 +578,7 @@ xq writes what it does to Apple's unified logging, with the subsystem `io.github
 | `menu` | How long each refresh of the menu bar app took |
 | `cli` | Every `[xq]` message the command line shows you (failures as errors), and at debug level each line of a command's result |
 | `mcp` | The MCP server (`xq mcp`): when a client connects and leaves, and every tool call with its arguments and how long it took |
+| `probes` | What a status asked the Mac: each probe that gave no answer within its time limit (notices), and how long each took (debug) |
 
 Entries include job labels, folders and command lines in plain text.
 
@@ -607,6 +608,32 @@ are kept in memory only, so they are gone after a while, and debug entries may o
 sudo log config --subsystem io.github.freddi-kit.xq --mode "level:debug,persist:debug"
 sudo log config --subsystem io.github.freddi-kit.xq --reset    # back to the default
 ```
+
+### A status on a very busy Mac
+
+To show a status, xq asks the Mac four things: a CPU sample (half a second), `ps`, `xcrun simctl list`, and the
+policy script if one is set; then it takes the lock of the state to tidy it. With a load average in the hundreds,
+`ps` alone sometimes took 5 to 23 seconds (it usually takes 0.1 to 0.3 s), so each of these has a time limit, and the
+CPU sample, `ps` and `simctl` run side by side. `xq status`, the MCP tools `status` and `sim_list`, `xq sim list` and
+the menu bar app answer within a few seconds whatever happens (about 7 at worst), and say what they could not learn in time:
+
+| Gave no answer in time | Limit | What the status shows |
+|---|---|---|
+| The CPU sample | 2 s | `Machine: CPU unknown (took too long), load …` |
+| `ps` | 3 s | `room for one more: unknown (ps took too long)` and `Running outside xq: unknown (ps took too long)`. Nothing is tidied, since nothing is known to be dead |
+| `simctl` | 4 s | The last list xq kept, with its age: `Simulators (as of 42 sec ago, simctl took too long):` |
+| The policy script | 2 s | The built-in rule, with `policy failed: no answer within 2 s`. The script cannot be stopped; it is not asked again until it ends |
+| The lock of the state | 1 s | The state as it is, not tidied |
+
+The MCP tools name them in `late` (`cpu`, `processes`, `simulators`, `policy`, `lock`) and give the age of the kept
+list in `simulatorsAsOf`; `xq sim list` says it on stderr. A command that runs out of time is killed.
+`xq status --fast` (MCP: `fast`) skips the CPU sample, `simctl` and the policy script, and shows the kept list.
+
+The kept list is `last-simulators.json` in the state folder: every status that lists simulators writes it. It is only
+shown. Nothing that decides goes through these limits or reads that list: starting a job, lending, booting and
+shutting down a simulator, tidying from `xq run`, `xq wait`, `xq sim tidy` and the MCP tool `explain` wait for
+real answers from `ps` and `simctl`, as before, and a job is dropped only when `kill(pid, 0)` agrees that its
+`xq run` is gone. `xq log --category probes` shows which probe was late.
 
 Other useful commands:
 

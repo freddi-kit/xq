@@ -5,6 +5,25 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **`xq status` answers within a few seconds, however busy the Mac is.** On a Mac with a load average in the hundreds
+  it sometimes took minutes (`ps` alone took up to 23 s). The CPU sample, `ps`, `simctl`, a policy script and the
+  lock of the state now each have a time limit, and the first three run side by side. What gave no answer in time
+  is said in its place: `CPU unknown (took too long)`, `room for one more: unknown (ps took too long)`,
+  `Simulators (as of 42 sec ago, simctl took too long):` with the last list xq kept. The same for the MCP tools
+  `status` and `sim_list`, `xq sim list` and the menu bar app. Decisions (starting jobs, lending and shutting down
+  simulators, tidying) still wait for real answers. See
+  [A status on a very busy Mac](docs/how-it-works.md#a-status-on-a-very-busy-mac).
+- The CPU value no longer goes missing on a very busy Mac: it is measured from each core's counters, which the
+  kernel keeps current, rather than a summary it refreshes only now and then.
+
+### Added
+- `xq status --fast` and `fast` of the MCP tool `status`: no CPU sample, `simctl` or policy script; the last list of
+  simulators is shown with its age.
+- The MCP tools `status` and `sim_list` name what gave no answer in time in `late`, and the age of the kept list of
+  simulators in `simulatorsAsOf`.
+- The log category `probes`.
+
 ## [0.7.0] - 2026-12-11
 
 ### Changed
