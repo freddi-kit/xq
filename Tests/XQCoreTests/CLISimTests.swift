@@ -27,6 +27,21 @@ import Testing
         #expect(line.contains("waiting: #\(id + 1) Widgets"))
     }
 
+    /// Started in a folder that was deleted (a test that timed out and cleaned up before its child read the folder),
+    /// xq used to climb "..", "../.." forever looking for a project's .xq, at full CPU
+    @Test func runsInADeletedFolder() async throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let gone = try cli.folder("Gone")
+        let take = try await cli.launch("/bin/sh", ["-c", CLI.ownShell(#"""
+            cd "$GONE" && rmdir "$GONE" || exit 9
+            "$XQ" sim take AAAA2222 --label "Sketchbook shots" --no-boot --no-wait
+            """#)], env: ["GONE": gone.path])
+        defer { take.stop() }
+        #expect(await take.finish(seconds: 30) == 0, "\(take.err)")
+        #expect(take.err.contains("Sketchbook shots: borrowed iPhone 17e (iOS 26.2)"), "\(take.err)")
+    }
+
     @Test func takePrintsTheUDIDAndGiveReturnsItByNumber() async throws {
         let cli = try CLI()
         defer { cli.remove() }

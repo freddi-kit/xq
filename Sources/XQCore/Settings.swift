@@ -32,8 +32,11 @@ public struct Settings: Sendable {
     /// ~/.xq
     static var homeSettingsDirectory: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xq") }
 
-    /// The nearest `.xq` folder at or above `start`, other than the user folder
+    /// The nearest `.xq` folder at or above `start`, other than the user folder. None when `start` is not an
+    /// absolute path: the current folder of a process whose folder was deleted reads as "", and climbing a relative
+    /// path ("..", "../..") never ends
     public static func projectDirectory(from start: String = FileManager.default.currentDirectoryPath) -> URL? {
+        guard start.hasPrefix("/") else { return nil }
         // Neither the user folder in use nor the real ~/.xq is ever a project (XQ_HOME may point elsewhere)
         let skip: Set<String> = [userDirectory.standardizedFileURL.path, homeSettingsDirectory.standardizedFileURL.path]
         var dir = URL(fileURLWithPath: start).standardizedFileURL
@@ -44,7 +47,8 @@ public struct Settings: Sendable {
                 return candidate
             }
             let parent = dir.deletingLastPathComponent()
-            if parent.path == dir.path { return nil }
+            // Each step must get shorter: it stops at "/", whatever the path looks like
+            if parent.path.count >= dir.path.count { return nil }
             dir = parent
         }
     }
