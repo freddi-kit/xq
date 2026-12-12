@@ -138,16 +138,20 @@ typealias StatusProbes = XQCore.Probes
             while await !gate.open { try? await Task.sleep(for: .milliseconds(10)) }
             return await gate.starts
         }
-        // Five asks that run out of time while the first run hangs: one run, and each gives up at its limit
+        // Five asks that run out of time while the first run hangs: one run, and each gives up at its limit. The grace
+        // is long, so that an ask that kept waiting after it was cancelled would take 30 s, not a little more than
+        // 0.2 s (a slow CI machine only adds a second or two)
         let clock = ContinuousClock()
         let took = await clock.measure {
             await withTaskGroup(of: Int?.self) { group in
-                for _ in 0..<5 { group.addTask { await TimeLimit.run(.milliseconds(200)) { await once.value(cancelled: -1) } } }
+                for _ in 0..<5 {
+                    group.addTask { await TimeLimit.run(.milliseconds(200), grace: .seconds(30)) { await once.value(cancelled: -1) } }
+                }
                 for await r in group { #expect(r == nil) }
             }
         }
         #expect(await gate.starts == 1)
-        #expect(took < .seconds(1), "a cancelled ask waited for the run: \(took)")
+        #expect(took < .seconds(15), "a cancelled ask waited for the run: \(took)")
         #expect(once.running)
 
         // One that joins the hanging run gets its answer when it ends; the next ask starts a new run
