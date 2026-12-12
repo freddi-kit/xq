@@ -36,7 +36,7 @@ public enum Turn {
     /// script failed too, if it did (the built-in rule decides then)
     public static func step(_ id: Int, sims: [Sim], take: Hold? = nil) async throws -> (result: Result, policyError: String?) {
         // CPU time actually used is measured alongside ps, before taking the lock
-        async let measuring = Resources.measured()
+        async let measuring = Resources.sampled()
         let procs = await ProcTable.current()
         let machine = await measuring
         let cfg = Store.config()

@@ -107,6 +107,8 @@ them.
 | `state.json`, `state.lock` | The queue, leases, waits for simulators and history. Edited only under the lock. Don't edit it by hand while xq runs |
 | `idle.json` | When each simulator became unused (for idle shutdown) |
 | `returned.json` | When each simulator was last given back (for idle shutdown: apps already running then do not keep it booted) |
+| `last-simulators.json`, `last-simulators.lock` | The last list of simulators, shown when `simctl` does not answer in time (see [A status on a very busy Mac](how-it-works.md#a-status-on-a-very-busy-mac)) |
+| `cpu-samples.json`, `cpu-samples.lock` | The CPU samples of the last two minutes, from every xq on the Mac (see [The CPU over the last minute](how-it-works.md#the-cpu-over-the-last-minute)). Safe to delete |
 
 xq writes its log to Apple's unified logging, not to a file. See [Debugging](how-it-works.md#debugging).
 
@@ -152,6 +154,17 @@ runs, the measurements are blended with a guess from the machine size (half the 
 
 The one-minute load average is not used for decisions. Idle processes inside booted simulators inflate it. It can
 read 200 on a Mac whose CPU is half idle.
+
+The built-in policies decide by the CPU sample taken at that moment (0.5 s). Next to it, `xq status`, the MCP tool
+`explain` and a policy script's `ctx.machine` show the last minute of samples, which no setting changes (see
+[The CPU over the last minute](how-it-works.md#the-cpu-over-the-last-minute)):
+
+| Value | What it is |
+|---|---|
+| Average over 1 min | Cores in use on average over the samples of the last 60 s, each weighted by how long it measured (`busyCoresAvg`) |
+| Peak over 1 min | Cores in use in the busiest of those samples (`busyCoresPeak`) |
+| Near full | The samples reach back at least 40 s, and their average is at least 90 % of the cores (`cpuNearFull`). `xq status` and `explain` then say `warning: CPU near full for the last minute`, with the load average as context |
+| E-cores full | The same for the efficiency cores of Apple silicon (`efficiencyFull`). On an Intel Mac, which has one kind of core, there is no such value |
 
 ### Simulators
 

@@ -5,6 +5,88 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **One count of what runs and waits, everywhere** (#27). `xq status` lists the waits to borrow a simulator
+  (`xq sim take`, the MCP tool `sim_take`) under **Waiting** too, after the jobs: each with its number, label, how long
+  it has waited, the simulator, its place when others wait for the same one, and why it waits
+  (`#5 Sketchbook screenshots  waiting 12 sec for iPhone 17e`, then `why: lent to #2 Widgets UI sim`). The headings
+  carry the numbers: `Running: 2` and `Waiting: 2 (1 job, 1 simulator)` (`Waiting: 2` with jobs only; `none` as
+  before). The menu bar app's header and icon use the same total, so the header no longer reads `1 waiting` above
+  two cards, and the icon counts a lone wait for a simulator (`0+1`).
+- **A simulator loan and the job that uses it show as one piece of work.** One UI test run is often two numbers: a
+  loan (the script's `xq sim take`) and a job (its `xq run`, which uses the loan as it is, note `simHeld`). The job's
+  line in `xq status` now names the simulator and the loan, `iPhone 17e (uses loan #2)`; the simulator's line names
+  the job, `lent to #2 Widgets UI sim, used by #3 Widgets UI tests`; and the menu shows the loan on the job's card.
+  A loan borrowed inside a running job (an `xq sim take` in its script) is shown the same way. So `Running: 3`
+  means three builds or tests.
+- `xq wait` without a number says `1 job waiting` instead of `1 waiting`: it waits for jobs, not for waits to borrow a
+  simulator, as before.
+- The MCP tools give one wording for why a wait for a simulator waits: a simulator's `waiting` entries (in `status`
+  and `sim_list`) now have the blocker text `sim_take` gives (`booting it waits for room: …`), `admitWouldHelp`,
+  `position`, `waitedSeconds` and `simulator`.
+
+### Fixed
+- **`xq status` answers within a few seconds, however busy the Mac is.** On a Mac with a load average in the hundreds
+  it sometimes took minutes (`ps` alone took up to 23 s). The CPU sample, `ps`, `simctl`, a policy script and the
+  lock of the state now each have a time limit, and the first three run side by side. What gave no answer in time
+  is said in its place: `CPU unknown (took too long)`, `room for one more: unknown (ps took too long)`,
+  `Simulators (as of 42 sec ago, simctl took too long):` with the last list xq kept. The same for the MCP tools
+  `status` and `sim_list`, `xq sim list` and the menu bar app. Decisions (starting jobs, lending and shutting down
+  simulators, tidying) still wait for real answers. See
+  [A status on a very busy Mac](docs/how-it-works.md#a-status-on-a-very-busy-mac).
+- The CPU value no longer goes missing on a very busy Mac: it is measured from each core's counters, which the
+  kernel keeps current, rather than a summary it refreshes only now and then.
+
+### Added
+- **Machine-readable status** (#28). `xq status --json` writes the same snapshot as `xq status` as one JSON object on
+  stdout: the machine, the slots and the policy's answer (`policyAnswer`), running and waiting jobs (with why they
+  wait, admits and holds, simulators and loans), the waits to borrow a simulator, simulators, the counts and recent
+  jobs. The field names are stable and documented in
+  [docs/how-it-works.md](docs/how-it-works.md#machine-readable-status-xq-status---json); `schema` (now `1`) changes
+  only when a field is renamed or removed. It is built from the same values as the text, so the two cannot disagree.
+  The MCP tool `status` returns the same object as its structured content (with `installedVersion` and
+  `restartNeeded`), next to the text, and declares an `outputSchema`. `xq history --json` and `xq sim list --json`
+  write the same shapes as the MCP tools `history` and `sim_list`.
+- The MCP tool `status` has `counts` (`running`, `outside`, `waiting`, `waitingJobs`, `waitingSimulators`, `loans`,
+  `loansWithJobs`) and `simulatorWaits` (the waits to borrow a simulator, as listed under **Waiting**). A job that uses
+  a simulator loan has `loans`, and that simulator's `lease` has `usedBy`.
+- `xq guide` (and the MCP tool `guide`) has a short section on reading the status: count pieces of work, not numbers.
+- **The CPU over the last minute** (#26). One 0.5 s sample swings a lot on a busy Mac, and could look low while the
+  Mac was saturated. `xq status` and the MCP tool `explain` now show the average and the peak over the last minute
+  next to it (`CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min)`), and a plain
+  warning when it has stayed near full: `warning: CPU near full for the last minute`, with the load average as context
+  only. On Apple silicon they also say `E-cores full for the last minute` when the efficiency cores have been near
+  full, which the whole-Mac figure hides. Every xq that samples the CPU, and the menu bar app at each refresh, adds to
+  `cpu-samples.json` in the state folder. The MCP tool `status` and `xq status --json` (in `machine`, with the lines
+  in `notes`; `schema` stays `1`) and `ctx.machine` (policy scripts, `explain`) gain `busyCoresAvg`, `busyCoresPeak`,
+  `cpuSamples`, `cpuSeconds`, `cpuNearFull`, `efficiencyCores`, `busyEfficiencyCores`, `busyEfficiencyAvg` and
+  `efficiencyFull`. The built-in policies still decide by the sample taken at that moment, and still leave the load
+  average out. See [The CPU over the last minute](docs/how-it-works.md#the-cpu-over-the-last-minute).
+- `xq status --fast` and `fast` of the MCP tool `status`: no CPU sample, `simctl` or policy script; the last list of
+  simulators is shown with its age.
+- `xq status --json`, `xq sim list --json` and the MCP tools `status` and `sim_list` name what gave no answer in
+  time in `late`, and the age of the kept list of simulators in `simulatorsAsOf` (new keys; `schema` stays `1`).
+- The log category `probes`.
+- **Telling an agent what waits for an admit** (agent policy only). xq does not decide when to admit: it reports what
+  waits for an admit and what changed, and the agent (or the person) decides.
+  - The MCP tool `wait_for_admit` (`wait` up to 600 seconds, `cursor`, `all`) and `xq wait --admit` (`--cursor`,
+    `--follow`, `--owner`, `--all`, `--timeout`) block until something of the caller's starts waiting for an admit (a
+    job or turn at the head of the queue, or the boot of a simulator for a loan), until something of the caller's
+    stops waiting for one, until, while something of the caller's waits for one, a job or turn ends or a simulator is
+    given back, or until the deadline (kept on a busy Mac: when ps or simctl gives no answer in time, it returns then
+    with `late`). The answer lists
+    what waits for an admit, what else of the caller's waits and why, what changed, and a cursor for the next call,
+    so the same picture is not answered twice. The caller's items are those started under its agent's process (the
+    first process above it that is not a shell); one whose shell has exited is listed as `owner unknown`.
+  - `xq status` and the MCP tool `status` start with `Waiting for an admit: ...`; `xq status --json` and the MCP
+    tool's JSON have the same items in `waitingForAdmit` (a new key, left out under other policies; `schema` stays `1`).
+  - The menu bar marks jobs, turns and simulator waits that wait for an admit (**Needs an admit**) and counts them in
+    its header.
+  - A waiting `xq run`, `xq take` or `xq sim take` says again every 3 minutes that it waits for an admit, for how long,
+    and how to admit it.
+  - `xq guide`, the MCP server's instructions and the tool descriptions describe the loop: start the work, wait,
+    read `explain` and `status`, then admit, hold, or wait again.
+
 ## [0.7.0] - 2026-12-11
 
 ### Changed

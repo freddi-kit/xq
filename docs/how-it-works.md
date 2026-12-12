@@ -186,6 +186,51 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   With `exclusiveDerivedData: false`, test jobs may share it with each other too, and only builds get it to
   themselves (see [Configuration](configuration.md#queue)).
 
+### The CPU over the last minute
+
+xq samples the CPU over half a second: the time each core spent busy, from the kernel's per-core counters. On a busy
+Mac one sample swings a lot: `6.6/10` one moment, `10/10` the next. So `xq status` shows the last minute of samples
+next to it:
+
+```
+Machine: CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min), load 470.1/10 cores (47.01), …
+  warning: CPU near full for the last minute: 9.4/10 cores in use on average (load average 470.1, for context only: xq does not decide by it)
+  E-cores full for the last minute: 2.0/2 efficiency cores in use on average (the other cores: 7.4/8)
+```
+
+- **The average** weighs each sample by how long it measured; **the peak** is the busiest sample.
+- **The warning** comes when the samples reach back at least 40 s and their average is at least 90 % of the cores.
+  It says what was measured, nothing more. The load average comes with it as context only: xq leaves it out of its
+  decisions (see [Built-in policies](configuration.md#built-in-policies)).
+- **E-cores full**: Apple silicon has performance and efficiency cores. While simulators boot and run, the background
+  work inside them (their daemons run at background priority) can keep the efficiency cores at 100 % while the
+  performance cores are partly idle. A figure for the whole Mac hides that, so it is shown apart when the efficiency
+  cores have been near full for the last minute. Which cores are efficiency cores comes from the device tree
+  (`cluster-type`), checked against `hw.perflevel1.logicalcpu`. An Intel Mac has one kind of core and shows nothing
+  apart.
+
+`xq status --json` and the MCP tools `status` (in `machine`) and `explain` (in `machine` and `ctx.machine`), and a
+policy script's `ctx.machine`, give the same as values: `busyCoresAvg`, `busyCoresPeak`, `cpuSamples`, `cpuSeconds`, `cpuNearFull`,
+`efficiencyCores`, `busyEfficiencyCores`, `busyEfficiencyAvg`, `efficiencyFull`, and the lines in `notes` (see
+[The ctx object](policies.md#the-ctx-object)). The built-in policies still decide by the sample taken at that moment.
+
+**Where the samples come from.** `xq` commands are short-lived, so the samples are kept in `cpu-samples.json` in the
+state folder (`XQ_HOME` moves it with the rest), for every xq on the Mac to add to and read:
+
+- every xq that samples the CPU adds its sample: `xq status`, the MCP tools `status` and `explain`, `xq policy check`,
+  and each waiting `xq run` or simulator wait at each of its checks (every 2 s);
+- the menu bar app adds one at each refresh. While its menu is closed it takes no sample of its own; it adds the CPU
+  time used since its last refresh instead (every 10 s while something runs or waits, every 30 s when idle).
+
+So while anything runs or waits, there are samples. When nothing does and the menu bar app is not running, there may
+be none: the status then shows the sample taken just now, and says so: `CPU 3.1/10 cores in use (one sample: no
+others from the last minute)`.
+
+The file keeps two minutes of samples, at most 300 (a few kilobytes). A write replaces it in one step, so a reader
+never sees half of one. Writers take turns with `flock` on `cpu-samples.lock`, never waiting: a sample that finds the
+lock taken is not kept, and another comes soon. A sample less than a second after the newest one is not written
+either. A missing, unreadable or old file is the same as no samples, and deleting it is harmless.
+
 ## Simulators
 
 - **Naming.** A simulator is found the same way everywhere (`--sim` of `xq run` and `xq take`, `xq sim take`,
@@ -301,7 +346,7 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   In the state file, waits are kept in `simWaits`, a lease has its number in `id`, and `withdrawn` keeps the last 50
   numbers that were withdrawn, so that their `xq sim take` stops. `xq wait 13` waits until wait or lease 13 ends
   (unless that lease is yours: see [Nothing waits for itself](#nothing-waits-for-itself));
-  a plain `xq wait` does not wait for simulator leases, which can last an hour.
+  a plain `xq wait` does not wait for simulator leases, which can last an hour, or for waits to borrow one.
 - **Giving back.** `xq sim give <key>` takes the number `xq sim take` printed (`#13`, or `13`), or the simulator. It
   gives back only your own:
   - a lease with no `--owner`, or whose owner is this shell or a process above it (or is gone):
@@ -360,6 +405,177 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   `xq status` and the menu show the time left before each one is shut down: `free, shutdown in 2 min`, or for a loan
   whose job waits, `lent to #7 shots (ends in 50 min), shutdown in 2 min while its job waits`.
 
+## What runs and what waits: one count
+
+`xq status`, the menu bar app (its header, its icon and its section titles) and the MCP tool `status` count the same
+things in the same way. For example, with two jobs running, one job waiting and someone waiting for a simulator:
+
+```
+Running: 2
+  #1 MyApp build (MyApp)  3 min  pid 4711  Xcode 27.0
+      xcodebuild -scheme MyApp build
+  #3 Widgets UI tests (Widgets)  1 min  pid 4802  Xcode 27.0  iPhone 17e (uses loan #2)
+      Tools/uitest.sh
+      note simHeld: iPhone 17e is already yours (lent to #2 Widgets UI sim), so the job uses it as it is
+Waiting: 2 (1 job, 1 simulator)
+  #4 Sketchbook archive (Sketchbook)  waiting 40 sec  Xcode 27.0
+      why: #1 MyApp build (MyApp), #3 Widgets UI tests (Widgets) running (slots: 2)
+  #5 Sketchbook screenshots  waiting 12 sec for iPhone 17e
+      why: lent to #2 Widgets UI sim
+Simulators:
+  iPhone 17e (iOS 27.0) D27A0001  booted, lent to #2 Widgets UI sim (ends in 58 min), used by #3 Widgets UI tests, waiting: #5 Sketchbook screenshots
+```
+
+- **Running** is the number of running jobs and turns: `Running: 2`, or `Running: none`.
+- **Waiting** is everything that waits: the waiting jobs, and the waits to borrow a simulator (`xq sim take`, the MCP
+  tool `sim_take`). When a wait for a simulator is among them, the heading says what the number is made of:
+  `Waiting: 2 (1 job, 1 simulator)`. With jobs only it is `Waiting: 2`, and with nothing `Waiting: none`. The jobs
+  come first, in queue order. The waits for a simulator follow, by number, each with its label, how long it has
+  waited, the simulator, its place when others wait for the same one (`(place 2 of 3)`), why it waits, and its admit
+  if it has one. The reason reads as `xq sim take` and `sim_take` say it: `lent to #2 Widgets UI sim`,
+  `#6 shots waits for it first`, or `booting it waits for room: …`. The simulator's line under **Simulators** still
+  says who waits for it.
+- **A simulator loan and the job that uses it are one piece of work**, even though each has a number. One UI test
+  run is often a loan (the script's `xq sim take`) and a job (its `xq run`). The job's line names the simulator and
+  the loan, `iPhone 17e (uses loan #2)`; the simulator's line names the job, `lent to #2 Widgets UI sim, used by #3
+  Widgets UI tests` (with `(waiting)` after a job that has not started); and the loan is not counted as one more
+  thing. So `Running: 3` means three builds or tests, whatever simulators they borrowed and how. A job uses a loan
+  when:
+  - it uses it as it is (note `simHeld`): the loan was the caller's when the job came in. A loan of the same
+    simulator made later is not that one;
+  - or the loan was borrowed inside the running job, and is kept for it: an `xq sim take` in the job's script, or in
+    the shell that holds a turn. Not for an agent's turn, whose owner may run other agents too.
+
+  A loan that no job uses stands alone under **Simulators**, as before.
+- `xq wait` without a number waits for jobs (and programs outside xq), not for simulators: it says
+  `waiting: #1 MyApp build, 1 job waiting`, and ends even while someone waits to borrow a simulator. `xq wait 5`
+  waits for that one: `#5 Sketchbook screenshots (waiting for iPhone 17e)`, then `(has iPhone 17e)` once it is lent.
+- The menu's header reads `2 running · 2 waiting` and its icon `2+2`, with the same waiting total as its **Waiting**
+  section. There, running also counts one more while anything runs outside xq, which has its own section.
+- The MCP tool `status` has the numbers in `counts`: `running`, `outside`, `waiting` (which is `waitingJobs` plus
+  `waitingSimulators`), `loans` (simulator loans that no job uses) and `loansWithJobs` (those counted with a job).
+  See [The MCP server](#the-mcp-server-xq-mcp).
+
+## Machine-readable status (`xq status --json`)
+
+`xq status --json` writes the same snapshot as `xq status`, as one JSON object on stdout (nothing else goes to
+stdout; messages, if any, go to stderr). The MCP tool `status` returns the same object as its structured content
+(MCP 2025-06-18), next to the text it has always returned, and declares the top level as its `outputSchema`. Both
+are made from the same values as the text, so the JSON and the text cannot disagree. Read fields from the JSON
+rather than cutting them out of the text: the wording of the text may change, the field names do not.
+
+`xq history --json` and `xq sim list --json` (and the MCP tools `history` and `sim_list`) write objects of their
+own, made of the same parts: a finished job is shaped as in `recent`, and a simulator as in `simulators`.
+
+**Stability.** New fields may be added in any version. Existing fields are not renamed or removed, and do not change
+their meaning, within a minor version (and after 1.0, within a major one). `schema` (now `1`) changes only when one
+is. Read the fields you know and ignore the others.
+
+**Missing values.** A value that is unknown or does not apply is left out, or is `null`: treat both the same. For
+example `machine.busyCores` is `null` when the CPU was not measured, `simulators` is left out when the simulators
+were not read (the MCP tool's `simulators: false`), and a running job has no `blocker`. Some values come from
+probes (the process table, `simctl`, the CPU measurement, a policy script), which have time limits: `late` names
+those that gave no answer in time, and what they would have given is then missing (`busyCores` is `null`) or comes
+from the last list xq kept (`simulatorsAsOf`). Lists of things xq does not show today may also come as new keys,
+as `waitingForAdmit` did (left out under policies other than `agent`).
+
+Dates are ISO 8601 in UTC (`2026-12-12T09:30:00Z`), durations are whole seconds, sizes are GB and CPU is in cores.
+Keys are written in sorted order.
+
+### The status object
+
+| Key | Type | What it is |
+|---|---|---|
+| `schema` | integer | The shape of this JSON (`1`) |
+| `version` | string | The version of xq that wrote it |
+| `taken` | date | When the snapshot was taken |
+| `installedVersion`, `restartNeeded` | string, boolean | Only from the MCP server: the xq installed now, and whether the server should be restarted because xq was reinstalled since it started |
+| `policy`, `config` | string | The policy in use, and the config file in use |
+| `slots` | integer | `slots` from the config |
+| `slotText` | string | The slots and the policy in words, as on the second line of `xq status` |
+| `room` | object | Whether one more job fits now: `fits` (boolean), `reason` (short, as in the menu), `text` (as on the third line of `xq status`) |
+| `policyAnswer` | object | What the policy said about the next job: `kind` is `builtin` (the built-in rule decides, or the policy was not asked), `decided` (with `allow` and `reason`) or `failed` (with `error`) |
+| `machine` | object | `cores`, `busyCores` (measured; `null` if not), `load1`, `availableGB`, `totalGB`, `memoryPressure` (`normal`, `warning`, `critical`), `thermal` (`normal`, `warm`, `hot`, `very hot`), `buildCores` (used by builds and simulators), `ownCores` (used by xq's jobs), `text` (the first line of `xq status`). The last minute of CPU samples (see [The CPU over the last minute](#the-cpu-over-the-last-minute)): `busyCoresAvg` and `busyCoresPeak` (`null` when the CPU was not sampled), `cpuSamples` and `cpuSeconds` (`0` then), `cpuNearFull`, `efficiencyCores`, `busyEfficiencyCores` and `busyEfficiencyAvg` (`null` on a Mac with one kind of core), `efficiencyFull`, and `notes` (the fact lines under the Machine line of `xq status`, such as `warning: CPU near full for the last minute: …`; empty when there are none) |
+| `counts` | object | The numbers of the headings: `running`, `outside`, `waiting` (= `waitingJobs` + `waitingSimulators`), `waitingJobs`, `waitingSimulators`, `loans` (loans that no job uses), `loansWithJobs` (see [What runs and what waits](#what-runs-and-what-waits-one-count)) |
+| `running` | array of jobs | Running jobs and turns |
+| `waiting` | array of jobs | Waiting jobs and turns in queue order. Each also has `position` (1 is the head) and `blocker` (why it waits: the head's own reason, `ahead` for the others; `null` when it starts at its next check) |
+| `simulatorWaits` | array of simulator waits | The waits to borrow a simulator, by number |
+| `outside` | array | Watched programs running outside xq: `pid`, `name`, `seconds`, `command` |
+| `simulators` | array of simulators | The simulators `xq status` lists (booted, lent, waited for, used outside xq, or named in the settings). Left out when the simulators were not read |
+| `recent` | array of finished jobs | The last five finished jobs (MCP: `history`), newest first |
+| `late` | array of strings | What gave no answer within its time limit: `cpu`, `processes`, `simulators`, `policy`, `lock` (see [A status on a very busy Mac](#a-status-on-a-very-busy-mac)). Empty when everything answered. With `processes`, `outside` is empty because it is unknown, and `room.fits` is `false` |
+| `simulatorsAsOf` | date | Set when `simulators` is the last list xq kept (`simctl` gave no answer in time, or `--fast`), not one made just now: when that list was made. Left out otherwise |
+| `waitingForAdmit` | array | Under the `agent` policy, what waits for an admit, in number order, as the line `Waiting for an admit:` lists it: `id`, `kind` (`job`, `turn`, or `boot` for the boot of a shut-down simulator for a loan), `label`, `project` (a job or turn), `simulator` (a boot), `since`, `seconds`, `builtinRuleInSeconds` (with `agentTimeoutSeconds`) and `text`. Left out under another policy (see [Knowing what waits for an admit](policies.md#knowing-what-waits-for-an-admit)) |
+
+**A job** (also what `admit`, `hold`, `release`, `front`, `cancel`, `take`, `give` and `explain` return as `job`):
+
+| Key | Type | What it is |
+|---|---|---|
+| `id`, `label` | integer, string | Its number and label |
+| `project`, `folder` | string | The folder's name, and its path |
+| `command` | string | The command line (empty for a turn) |
+| `phase` | string | `running` or `waiting` |
+| `simulators` | array of strings | The UDIDs of the simulators it holds, or will hold once it starts |
+| `solo` | boolean | `--solo` |
+| `created`, `started` | date | When it came in, and when it started (left out while it waits) |
+| `waitedSeconds`, `runningSeconds` | integer | How long it waited (so far, while it waits), and how long it has run |
+| `xqRunPid` | integer | The pid of its `xq run` (a job with a command) |
+| `take`, `agentTake`, `ownerPid`, `waiterPid`, `inside`, `until` | | For a turn (`xq take`, the MCP tool `take`): `take: true`; `agentTake: true` for the MCP tool's; the pid of who holds it (`ownerPid`, running) or waits for it (`waiterPid`, waiting); the pids of the `xq run` processes inside an agent's turn; its time limit |
+| `xcode` | string | `Xcode 27.0 (Xcode-beta.app)` |
+| `allSimulators` | boolean | `true` with `--sim all` |
+| `notes` | array | `[{kind, text}]`, such as `simUnknown` and `simHeld` |
+| `usage` | object | `cores`, `gb` (now), `avgCores`, `peakGB` |
+| `decision` | object | An admit or a hold: `kind` (`admit`, `hold`), `reason` (or `null`), `by`, `at`, `text` (`admitted (MCP): small job`) |
+| `loans` | array | The simulator loans it uses, `[{id, label, name, udid}]`: part of this job, not more work |
+
+**A blocker** (why a job or a simulator wait waits): `kind` (`ahead`, `full`, `solo`, `sameProject`,
+`sameProjectForeign`, `ramp`, `resources`, `simLeased`, `simWaited`, `policy`, `held`, `booted`, `awaitingAgent`, and
+`simulator` for a wait whose simulator is not free; more may come), `text` (the words of `xq status`), and `admitWouldHelp` (it waits only for room, so an admit
+would let it past).
+
+**A simulator wait**: `id`, `label`, `since`, `waitedSeconds`, `simulator` (`{name, udid}`), `position` (its place in
+that simulator's line), `blocker` (left out when it is lent at its next check), `admitted` and `agent` (`true` when
+admitted, and for a wait of the MCP tool `sim_take`), and `decision` (its admit).
+
+**A simulator**: `name`, `os` (`iOS 27.0`), `udid`, `booted`, `status` (the rest of its line in `xq status`:
+`booted, lent to #2 Widgets UI sim (ends in 59 min), used by #3 Widgets UI tests`), and when they apply `lease` (who
+has it: `label`, `since`, `until`, `id` for an `xq sim take` or `sim_take`, `job` for a job's `--sim`, `ownerPid`,
+`agent`, and `usedBy`, the jobs that use the loan), `usedOutsideXq` (`{pid, name}`) and `waiting` (the simulator
+waits in its line, shaped as above).
+
+**A finished job**: `id`, `label`, `project`, `result` (`succeeded`, `failed (65)`, `cancelled`, `xq run died`,
+`ran out of time`), `exitStatus` (`null` when cancelled), `started`, `ended`, `seconds`, `xcode`, `avgCores`,
+`peakGB`, and `policy` (the policy that let it in).
+
+`xq history --json` (MCP `history`) is `{schema, version, jobs}`, the finished jobs oldest first. `xq sim list
+--json` (MCP `sim_list`) is `{schema, version, simulators, maxBooted, booted, late, simulatorsAsOf}`: every
+simulator, the most that may be booted at once (`null` for no limit), how many are booted, and, as in the status
+object, what gave no answer in time and the age of the kept list.
+
+For example, with a running job, a job that uses a loan, a waiting job and a wait for the simulator (cut short):
+
+```json
+{
+  "counts": { "loans": 0, "loansWithJobs": 1, "outside": 0, "running": 2, "waiting": 2, "waitingJobs": 1, "waitingSimulators": 1 },
+  "running": [
+    { "id": 1, "label": "MyApp build", "phase": "running", "project": "MyApp", "runningSeconds": 14, "xqRunPid": 4711 },
+    { "id": 3, "label": "Widgets UI tests", "phase": "running", "project": "Widgets", "xqRunPid": 4802,
+      "loans": [ { "id": 2, "label": "Widgets UI sim", "name": "iPhone 17e", "udid": "D27A0001-0000-4000-8000-000000000001" } ] }
+  ],
+  "schema": 1,
+  "simulatorWaits": [
+    { "id": 5, "label": "Sketchbook screenshots", "position": 1, "waitedSeconds": 7,
+      "blocker": { "admitWouldHelp": false, "kind": "simulator", "text": "lent to #2 Widgets UI sim" },
+      "simulator": { "name": "iPhone 17e", "udid": "D27A0001-0000-4000-8000-000000000001" } }
+  ],
+  "version": "0.7.0",
+  "waiting": [
+    { "id": 4, "label": "Sketchbook archive", "phase": "waiting", "position": 1,
+      "blocker": { "admitWouldHelp": true, "kind": "full", "text": "#1 MyApp build (MyApp), #3 Widgets UI tests (Widgets) running (slots: 2)" } }
+  ]
+}
+```
+
 ## The menu bar app
 
 `xq-menu` shows the same information as `xq status`. `brew services start freddi-kit/xq/xq` starts it now and at login
@@ -367,14 +583,21 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
 After an update, `brew services restart freddi-kit/xq/xq` starts the new one; `./install.sh` restarts the one it
 started on its own. While the menu is open it refreshes every 2 s and lists simulators every 15 s. While it is closed,
 only the icon needs data. It then refreshes every 10 s (30 s when idle), skips the CPU measurement and the policy
-script, and lists simulators only once a minute for idle shutdown. Running times count up on their own, without
+script, and lists simulators only once a minute for idle shutdown. It still adds a sample of the CPU time used since
+its last refresh to the [last minute of samples](#the-cpu-over-the-last-minute). While the CPU or the efficiency
+cores have been near full for the last minute, the menu shows **CPU full** or **E-cores full** next to memory
+pressure and heat. Running times count up on their own, without
 redrawing the menu.
 
-The header says whether one more job may start now (**Room for one more** or **Next one waits**), with the reason
-under the machine's load. Under the built-in rule, when as many jobs run as `maxSlots` (or the automatic limit)
+The header counts what runs and what waits (`2 running · 2 waiting`), and the icon shows the same numbers (`2+2`).
+Waiting is the jobs plus the waits to borrow a simulator, as the **Waiting** section lists them (see
+[What runs and what waits](#what-runs-and-what-waits-one-count)). The header also says whether one more job may start
+now (**Room for one more** or **Next one waits**), with the reason under the machine's load. Under the built-in rule, when as many jobs run as `maxSlots` (or the automatic limit)
 allows, the reason is `2 of at most 2 jobs at once are running`, and `xq status` says
 `no room for one more: 2 of at most 2 jobs at once are running`. A job that borrowed no simulator because xq could
-not tell which it uses says `sims unknown` on its card.
+not tell which it uses says `sims unknown` on its card. A job that uses a simulator loan shows it on the same card
+(`iPhone 17e · loan #2 Widgets UI sim`), so one test run is one card; the loan's **Return** button stays under
+**Simulators**, where the simulator says `lent to #2 Widgets UI sim, used by #3 Widgets UI tests`.
 
 Each job has a **Stop** button (running jobs) or a **Cancel** button (waiting jobs). It asks first: **Stop now** (or
 **Cancel now**) sends `SIGTERM` to the job's `xq run`, like `xq cancel`, and **Keep** leaves the job alone. **Stop**
@@ -438,10 +661,11 @@ old rules. The tool `status` shows the server's version.
 
 | Tool | Input | What it does |
 |---|---|---|
-| `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON |
+| `status` | `simulators` (default true), `fast` (default false, as `xq status --fast`), `history` (default 5) | What `xq status` shows, as text and as JSON: the structured content is the object of `xq status --json` (see [Machine-readable status](#machine-readable-status-xq-status---json)), with `installedVersion` and `restartNeeded`, and the tool declares it as its `outputSchema`. `counts` has how many run and wait (`running`, `outside`, `waiting` = `waitingJobs` + `waitingSimulators`, `loans`, `loansWithJobs`). `waiting` lists the waiting jobs, and `simulatorWaits` the waits to borrow a simulator: `{id, label, since, waitedSeconds, simulator: {name, udid}, position, blocker: {kind, text, admitWouldHelp}}`, with the blocker as `sim_take` gives it, plus `admitted` and `agent` when they apply. A job that uses a simulator loan has `loans` (`[{id, label, name, udid}]`), and that simulator's `lease` has `usedBy` (the job numbers): the two are one piece of work (see [What runs and what waits](#what-runs-and-what-waits-one-count)). `late` names what gave no answer in time, and under the `agent` policy `waitingForAdmit` lists what waits for an admit (the text then starts with `Waiting for an admit:`) |
 | `guide` | none | How to work through xq, in Markdown, the same as `xq guide`. The server's instructions ask agents to read it before their first build or test |
 | `explain` | `job` (default: the first waiting job) | Why the job waits now, what it would wait for at the head of the queue, the policy's and the built-in rule's answers, and the `ctx` |
-| `history` | `count` (default 20) | Finished jobs |
+| `wait_for_admit` | `wait` (seconds, 0 to 600, default 60), `cursor` (from the last answer), `all` (default false) | Under the `agent` policy, waits until something of the agent's starts or stops waiting for an admit, or until, while something does, a job or turn ends or a simulator is given back, or until `wait` passes (`late: true` when ps or simctl gave no answer by then). Answers with what waits for an admit (`waitingForAdmit`), what else of the agent's waits (`waitingForOther`), what changed (`changes`), why it returned (`reason`: `waits`, `changed`, `deadline`, or `policy` under another policy) and the `cursor` for the next call. The same as `xq wait --admit` (see [Knowing what waits for an admit](policies.md#knowing-what-waits-for-an-admit)) |
+| `history` | `count` (default 20) | Finished jobs, as `xq history --json` |
 | `admit` | `job`, `reason` | Let the job skip the room check (see [Admit and hold](policies.md#admit-and-hold)) |
 | `hold` | `job`, `reason` (required) | Keep the job waiting with this reason |
 | `release` | `job` | Clear an admit or a hold |
@@ -449,12 +673,18 @@ old rules. The tool `status` shows the server's version.
 | `cancel` | `job` | Stop a running job or withdraw a waiting one (`SIGTERM` to its `xq run`, like `xq cancel`). A take is taken back without a signal: `took back #1 <label> (a turn: nothing was signalled).`, with no `signal` key in the JSON |
 | `take` | `label`, `job`, `simulators` (a list; `["all"]` for every simulator but those in `neverUse`, none booted), `minutes`, `wait` (seconds, 0 to 600, default 60) | Wait for a turn and hold it, and the simulators (booted), without a command, like `xq take`. Returns the job number and the simulators' UDIDs. With `job`, keeps waiting for that turn or returns it |
 | `give` | `job` (required) | Give the turn back, and its simulators |
-| `sim_list` | | Simulators and who has them |
+| `sim_list` | | Simulators and who has them, as `xq sim list --json` |
 | `sim_take` | `simulator` (not needed with `job`), `job`, `minutes`, `label`, `wait` (seconds, 0 to 600, default 60) | Get in the simulator's line, then borrow it and get its UDID. It is booted if needed. The lease belongs to the agent's process and ends with `sim_give`, when the agent exits, or after `minutes` (default `leaseMinutes`). If it is not lent within `wait` seconds, the answer has `"taken": false`, the number and the place, which are kept. With `job`, keeps waiting for that number or returns the simulator. A simulator in `neverUse`, or one that belongs to a turn taken through this agent's process, is refused at once |
 | `sim_give` | `job` or `simulator` | Return a simulator borrowed through this agent's process (`returned`), or stop waiting for one (`withdrew`). One borrowed by a job or by someone else is refused |
 | `sim_limit` | `max` (0 for no limit) | `maxBootedSimulators` and how many simulators are booted now. With `max`, sets it for everyone, but only under the `agent` policy; under another policy it is refused, and the person sets it in the menu bar or the config |
 | `policy_list`, `policy_use` | `name` | List policies, and choose one in your config file in use, like `xq policy use` |
 | `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |
+
+Under the `agent` policy, the text of `status` starts with what waits for an admit
+(`Waiting for an admit: #31 MyApp sample build (2 min)`), before the server's version, and its JSON has the same items
+in `waitingForAdmit` (`id`, `kind`: `job`, `turn` or `boot`, `label`, `project` or `simulator`, `since`, `seconds`).
+The tool `wait_for_admit` blocks for up to `wait` seconds; Claude Code moves an MCP call that runs longer than 2
+minutes to the background and hands over its result when it ends, so a long `wait` does not stop the agent.
 
 Decisions made through MCP are shown as `(MCP)`, for example `admitted (MCP): small job`. In the JSON of `status`, a
 job with a command has the pid of its `xq run` in `xqRunPid`. A take has `"take": true`, its time limit in `until`,
@@ -464,8 +694,11 @@ process that waits for it, `xq take` or the MCP server); one made with the MCP t
 (`[{kind, text}]`, such as `{kind: "simUnknown", text}`; see [Simulators](#simulators)), and a job or take with
 `--sim all` has `allSimulators: true`. A simulator's `lease` has `id` (the
 number of an `xq sim take` or `sim_take`), `job` (the job that borrowed it with `--sim`), and `agent: true` when it was
-borrowed with `sim_take`; `waiting` lists who waits for it (`id`, `label`, `since`, `blocker` with `kind` and `text`
-unless it is lent at its next check, and `admitted: true` once admitted). `xq status` and `xq sim list`
+borrowed with `sim_take`, and `usedBy` (job numbers) when jobs use the loan; `waiting` lists who waits for it, each
+shaped as in `simulatorWaits` of `status` (`id`, `label`, `since`, `position`, `blocker` with `kind`, `text` and
+`admitWouldHelp` unless it is lent at its next check, and `admitted: true` once admitted). The blocker's text is
+the one `sim_take` gives: a wait for room to boot the simulator reads `booting it waits for room: …`, with the kind
+of a job's blocker (`awaitingAgent`, `booted`, `resources` and so on). `xq status` and `xq sim list`
 show the same as `lent to #8 Sketchbook recording (ends in 42 min)` and
 `waiting: #9 MyApp UI tests, #11 Widgets screenshots`, and a wait that waits for room to boot the simulator with its
 reason: `waiting: #9 shots (booting it waits for room: waiting for an agent to admit it (xq admit 9, or the MCP tool admit))`. Simulators that someone waits for are always shown.
@@ -578,6 +811,7 @@ xq writes what it does to Apple's unified logging, with the subsystem `io.github
 | `menu` | How long each refresh of the menu bar app took |
 | `cli` | Every `[xq]` message the command line shows you (failures as errors), and at debug level each line of a command's result |
 | `mcp` | The MCP server (`xq mcp`): when a client connects and leaves, and every tool call with its arguments and how long it took |
+| `probes` | What a status asked the Mac: each probe that gave no answer within its time limit (notices), and how long each took (debug) |
 
 Entries include job labels, folders and command lines in plain text.
 
@@ -607,6 +841,33 @@ are kept in memory only, so they are gone after a while, and debug entries may o
 sudo log config --subsystem io.github.freddi-kit.xq --mode "level:debug,persist:debug"
 sudo log config --subsystem io.github.freddi-kit.xq --reset    # back to the default
 ```
+
+### A status on a very busy Mac
+
+To show a status, xq asks the Mac four things: a CPU sample (half a second), `ps`, `xcrun simctl list`, and the
+policy script if one is set; then it takes the lock of the state to tidy it. With a load average in the hundreds,
+`ps` alone sometimes took 5 to 23 seconds (it usually takes 0.1 to 0.3 s), so each of these has a time limit, and the
+CPU sample, `ps` and `simctl` run side by side. `xq status`, the MCP tools `status` and `sim_list`, `xq sim list` and
+the menu bar app answer within a few seconds whatever happens (about 7 at worst), and say what they could not learn in time:
+
+| Gave no answer in time | Limit | What the status shows |
+|---|---|---|
+| The CPU sample | 2 s | `Machine: CPU unknown (took too long), load …` |
+| `ps` | 3 s | `room for one more: unknown (ps took too long)` and `Running outside xq: unknown (ps took too long)`. Nothing is tidied, since nothing is known to be dead |
+| `simctl` | 4 s | The last list xq kept, with its age: `Simulators (as of 42 sec ago, simctl took too long):` |
+| The policy script | 2 s | The built-in rule, with `policy failed: no answer within 2 s`. The script cannot be stopped; it is not asked again until it ends |
+| The lock of the state | 1 s | The state as it is, not tidied |
+
+`xq status --json`, `xq sim list --json` and the MCP tools `status` and `sim_list` name them in `late` (`cpu`,
+`processes`, `simulators`, `policy`, `lock`) and give the age of the kept list in `simulatorsAsOf` (see
+[Machine-readable status](#machine-readable-status-xq-status---json)); `xq sim list` says it on stderr. A command that runs out of time is killed.
+`xq status --fast` (MCP: `fast`) skips the CPU sample, `simctl` and the policy script, and shows the kept list.
+
+The kept list is `last-simulators.json` in the state folder: every status that lists simulators writes it. It is only
+shown. Nothing that decides goes through these limits or reads that list: starting a job, lending, booting and
+shutting down a simulator, tidying from `xq run`, `xq wait`, `xq sim tidy` and the MCP tool `explain` wait for
+real answers from `ps` and `simctl`, as before, and a job is dropped only when `kill(pid, 0)` agrees that its
+`xq run` is gone. `xq log --category probes` shows which probe was late.
 
 Other useful commands:
 

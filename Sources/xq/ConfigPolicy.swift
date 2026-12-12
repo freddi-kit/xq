@@ -179,7 +179,7 @@ struct PolicyCommand: AsyncParsableCommand {
         func run() async throws {
             var cfg = Store.config()
             if let name { cfg.policy = Policy.normalize(name) }
-            async let measuring = Resources.measured()
+            async let measuring = Resources.sampled()
             let procs = await ProcTable.current()
             let machine = await measuring
             let state = Store.readState()

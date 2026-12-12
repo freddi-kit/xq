@@ -75,12 +75,17 @@ test uses a scratch `XQ_HOME` and fake simulators:
   `state` in the file. `simctl` never runs. The file is locked (`<file>.lock`), since several xq processes may use
   it at once. Only debug builds (`swift build`, `swift test`) read it: the code is inside `#if DEBUG`, so release
   builds ignore it. It is not a user setting, so it is documented only here.
+- `XQ_REMINDER_SECONDS`, in debug builds only, sets how often a waiting `xq run`, `xq take` or `xq sim take` repeats
+  that it waits for an admit (3 minutes otherwise), so that a test does not wait that long.
+- `XQ_FAKE_CPU` gives the CPU sample instead of measuring it, in debug builds only: `6.6` (cores in use), or
+  `6.6,2/2` (cores in use, then efficiency cores in use over the number of efficiency cores). Every xq with it set
+  adds that sample to `cpu-samples.json`, so a demo of the last minute of CPU does not depend on the real load.
 
 ## Layout
 
 | Path | What is there |
 |---|---|
-| `Sources/XQCore/` | Everything that is not UI. The model and the state file (`Model`, `Store`), where settings and policy scripts are found (`Settings`), the queue rules (`Scheduler`, `Planner`), policies (`Policy`), admit, hold, front, cancel and manual leases (`Control`), the MCP server of `xq mcp` and its tools (`MCPServer`), the process table (`Procs`), machine measurements (`Resources`), simulators (`Sims`), Xcode selection (`Xcode`), what `xq status` shows (`Snapshot`) and the loggers (`Log`) |
+| `Sources/XQCore/` | Everything that is not UI. The model and the state file (`Model`, `Store`), where settings and policy scripts are found (`Settings`), the queue rules (`Scheduler`, `Planner`), policies (`Policy`), admit, hold, front, cancel and manual leases (`Control`), the MCP server of `xq mcp` and its tools (`MCPServer`), the process table (`Procs`), machine measurements (`Resources`), simulators (`Sims`), Xcode selection (`Xcode`), what `xq status` shows (`Snapshot`) and its JSON (`StatusReport`), and the loggers (`Log`) |
 | `Sources/xq/` | The command-line tool, one file per group of subcommands (swift-argument-parser) |
 | `Sources/XQMenu/` | The SwiftUI menu bar app |
 | `Tests/XQCoreTests/` | Tests for XQCore, and for the `xq` command through `CLI` (`CLIHarness.swift`) |

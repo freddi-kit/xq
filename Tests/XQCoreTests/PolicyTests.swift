@@ -378,7 +378,8 @@ import Testing
             #expect(FileManager.default.fileExists(atPath: dir.path))
         }
         let current = Settings.current
-        #expect(current.user == Settings.userDirectory)
+        // By path: ~/.xq gets a trailing slash once it exists, and other tests may make it in between
+        #expect(current.user.standardizedFileURL.path == Settings.userDirectory.standardizedFileURL.path)
     }
 }
 

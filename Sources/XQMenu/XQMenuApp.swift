@@ -92,6 +92,8 @@ final class MenuModel {
     private var lastRefresh = Date.distantPast
     private var lastSims = Date.distantPast
     @ObservationIgnored private var timer: Timer?
+    /// The CPU time at the last refresh while the menu was closed: the next one records the sample since then
+    @ObservationIgnored private var cpuReading: CPUHistory.Reading?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     /// A one-off snapshot (for --render; no timer)
@@ -131,9 +133,10 @@ final class MenuModel {
         if value { refresh(full: true) } else { confirming = nil }
     }
 
-    /// Open: every 2 s. Closed: every 10 s while something runs or waits, every 30 s when idle
+    /// Open: every 2 s. Closed: every 10 s while something runs or waits (a wait to borrow a simulator too: the icon
+    /// counts it), every 30 s when idle
     private func tick() {
-        let idle = snap?.idle ?? true
+        let idle = snap.map { $0.idle && $0.counts.waiting == 0 } ?? true
         let every: TimeInterval = open ? 2 : (idle ? 30 : 10)
         if Date().timeIntervalSince(lastRefresh) >= every - 0.5 { refresh(full: open) }
     }
@@ -157,12 +160,19 @@ final class MenuModel {
         let withSims = Date().timeIntervalSince(lastSims) > (full ? 15 : 60)
         if withSims { lastSims = Date() }
         let previous = snap?.sims ?? []
+        let reading = cpuReading
         Task.detached(priority: .utility) {
             let start = Date()
+            // A light refresh takes no CPU sample of its own: it adds one to the last minute of samples (CPUHistory)
+            // from the CPU time used since the last one, so that xq status has samples while nothing else measures.
+            // A full refresh samples the CPU, and that sample is kept
+            let nextReading = full ? CPUHistory.Reading.now() : CPUHistory.note(since: reading)
             var s = await Snapshot.take(sims: withSims, previousSims: previous, light: !full)
             // Shut down unused simulators (idleShutdownMinutes in the config; xq boots them again when borrowed)
             var stopped = 0
-            if withSims {
+            // Only on a list and a process table made just now: when simctl or ps gave no answer in time (the kept
+            // list is shown), nothing is shut down until a later refresh gets real answers
+            if withSims, s.simsNote == nil, !s.late.contains(.processes) {
                 stopped = await Sims.shutdownIdle(sims: s.sims, procs: s.procs).count
                 if stopped > 0 { s = await Snapshot.take(sims: true, light: !full) }
             }
@@ -170,7 +180,7 @@ final class MenuModel {
             Log.menu.debug("""
                 \(full ? "full" : "light", privacy: .public) refresh took \(took, privacy: .public) ms \
                 (simulators listed: \(withSims, privacy: .public), shut down: \(stopped, privacy: .public), \
-                running \(s.state.running.count, privacy: .public), waiting \(s.state.waiting.count, privacy: .public))
+                running \(s.counts.running, privacy: .public), waiting \(Format.waiting(s.counts), privacy: .public))
                 """)
             s.procs = ProcTable([])
             let choices = full ? Policy.choices() : nil
@@ -180,7 +190,13 @@ final class MenuModel {
             await MainActor.run {
                 // Keep the last full answer about room while the menu is closed
                 if !full, let old = self.snap { s.policy = old.policy }
+                // Between two lists the last one is shown again: if it was the kept list, it still is
+                if !withSims, let old = self.snap {
+                    s.simsAsOf = old.simsAsOf
+                    if old.late.contains(.simulators) { s.late.insert(.simulators) }
+                }
                 self.snap = s
+                self.cpuReading = nextReading
                 if let choices { self.policies = choices }
                 if let configs { self.configs = configs }
                 self.policy = policy
@@ -284,12 +300,12 @@ struct MenuLabel: View {
     let model: MenuModel
 
     var body: some View {
-        let st = model.snap?.state
-        let running = (st?.running.count ?? 0) + (model.snap?.foreign.isEmpty == false ? 1 : 0)
-        let waiting = st?.waiting.count ?? 0
+        // The same numbers as the header: running, then "+" everything that waits (jobs and waits for a simulator)
+        let counts = model.snap?.counts ?? Snapshot.Counts()
+        let badge = Format.badge(counts)
         HStack(spacing: 2) {
-            Image(systemName: running > 0 ? "hammer.fill" : "hammer")
-            if running + waiting > 0 { Text(waiting > 0 ? "\(running)+\(waiting)" : "\(running)").monospacedDigit() }
+            Image(systemName: counts.busy > 0 ? "hammer.fill" : "hammer")
+            if !badge.isEmpty { Text(badge).monospacedDigit() }
         }
     }
 }
@@ -471,18 +487,20 @@ struct MenuContent: View {
     @ViewBuilder
     private func jobs(_ snap: Snapshot) -> some View {
         let st = snap.state
-        if !st.running.isEmpty || !st.waiting.isEmpty || !st.simWaits.isEmpty || !snap.foreign.isEmpty {
+        // The section titles carry the numbers of the header and the icon (Snapshot.counts)
+        let counts = snap.counts
+        if counts.running + counts.waiting + counts.outside > 0 {
             VStack(alignment: .leading, spacing: 6) {
                 if !st.running.isEmpty {
-                    SectionTitle("Running", count: st.running.count, tint: Tint.running)
+                    SectionTitle("Running", count: counts.running, tint: Tint.running)
                     ForEach(st.running) { j in jobCard(j, snap: snap) }
                 }
                 // Waiting jobs in queue order, then waits to borrow a simulator (each simulator has its own line)
-                if !st.waiting.isEmpty || !st.simWaits.isEmpty {
-                    SectionTitle("Waiting", count: st.waiting.count + st.simWaits.count, tint: Tint.waiting)
+                if counts.waiting > 0 {
+                    SectionTitle("Waiting", count: counts.waiting, tint: Tint.waiting)
                         .padding(.top, st.running.isEmpty ? 0 : 6)
                     ForEach(st.waiting) { j in jobCard(j, snap: snap) }
-                    ForEach(st.simWaits.sorted { $0.id < $1.id }, id: \.id) { w in simWaitCard(w, snap: snap) }
+                    ForEach(snap.simWaits, id: \.id) { w in simWaitCard(w, snap: snap) }
                 }
                 if !snap.foreign.isEmpty {
                     let roots = ProcTable.collapsed(snap.foreign)
@@ -520,10 +538,19 @@ struct MenuContent: View {
                     .font(.callout.monospacedDigit().weight(.medium))
                     .foregroundStyle(running ? tint : .secondary)
             }
+            if !running, snap.admitWaits.contains(where: { $0.id == j.id }) { NeedsAdmit() }
             if !running, let d = j.decision {
                 Label(d.text, systemImage: d.kind == .admit ? "checkmark.circle.fill" : "pause.circle.fill")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(d.kind == .admit ? Tint.ok : Tint.waiting)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            // The simulator loans it uses (xq sim take, then xq run): one piece of work, so one card. The loan is
+            // returned under Simulators
+            ForEach(snap.loans(of: j), id: \.udid) { l in
+                Label("\(l.name) · loan \(l.holder)", systemImage: "iphone")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Tint.sim)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 6) {
@@ -544,6 +571,7 @@ struct MenuContent: View {
                 Spacer(minLength: 6)
                 Elapsed(since: w.since).font(.callout.monospacedDigit().weight(.medium)).foregroundStyle(.secondary)
             }
+            if snap.admitWaits.contains(where: { $0.id == w.id }) { NeedsAdmit() }
             if let d = w.decision {
                 Label(d.text, systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(Tint.ok).fixedSize(horizontal: false, vertical: true)
@@ -622,6 +650,11 @@ struct MenuContent: View {
         if !sims.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 SectionTitle("Simulators", count: sims.count, tint: Tint.sim)
+                // The kept list, when simctl gave no answer in time
+                if let note = snap.simsNote {
+                    Text(note.prefix(1).uppercased() + note.dropFirst()).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(sims, id: \.udid) { s in
                     HStack(spacing: 8) {
                         Circle().fill(s.booted ? Tint.ok : Color.secondary.opacity(0.35)).frame(width: 8, height: 8)
@@ -709,8 +742,10 @@ struct Header: View {
     let snap: Snapshot
 
     var body: some View {
-        let running = snap.state.running.count + (snap.foreign.isEmpty ? 0 : 1)
-        let waiting = snap.state.waiting.count
+        // One count everywhere (Snapshot.counts): waiting is the jobs and the waits to borrow a simulator, as the
+        // Waiting section lists them
+        let counts = snap.counts
+        let (running, waiting) = (counts.busy, counts.waiting)
         let (from, to): (Color, Color) = running > 0 ? (.blue, .purple) : waiting > 0 ? (.orange, .pink) : (.teal, .green)
         HStack(spacing: 10) {
             Image(systemName: running > 0 ? "hammer.fill" : "hammer")
@@ -719,7 +754,13 @@ struct Header: View {
                 .background(Circle().fill(.white.opacity(0.22)))
             VStack(alignment: .leading, spacing: 1) {
                 Text("xq").font(.headline)
-                Text(summary(running: running, waiting: waiting)).font(.caption).opacity(0.9)
+                Text(Format.summary(counts)).font(.caption).opacity(0.9)
+                // Under the agent policy: how many wait for an admit (someone has to act)
+                let admits = snap.admitWaits.count
+                if admits > 0 {
+                    Label("\(admits) \(admits == 1 ? "needs" : "need") an admit", systemImage: "hand.raised.fill")
+                        .font(.caption.weight(.bold))
+                }
             }
             Spacer(minLength: 8)
             let room = snap.room
@@ -739,12 +780,6 @@ struct Header: View {
         // The menu's window keeps a strip at the top for its hidden title bar. Only the background reaches into it:
         // letting the layout ignore the safe area there makes the window move away from the menu bar
         .background(LinearGradient(colors: [from, to], startPoint: .leading, endPoint: .trailing).ignoresSafeArea(edges: .top))
-    }
-
-    private func summary(running: Int, waiting: Int) -> String {
-        if running + waiting == 0 { return "Idle" }
-        return [running > 0 ? "\(running) running" : nil, waiting > 0 ? "\(waiting) waiting" : nil]
-            .compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -771,6 +806,9 @@ struct MachinePanel: View {
             HStack(spacing: 6) {
                 StatusDot(text: "Memory \(Resources.pressureWord(r.memoryPressure))", tint: r.memoryPressure >= 4 ? Tint.bad : r.memoryPressure >= 2 ? Tint.waiting : Tint.ok)
                 StatusDot(text: "Thermal \(Resources.thermalWord(r.thermal))", tint: r.thermal >= 2 ? Tint.bad : r.thermal == 1 ? Tint.waiting : Tint.ok)
+                // Facts about the last minute of CPU samples (the full lines are in xq status)
+                if r.cpuNearFull { StatusDot(text: "CPU full", tint: Tint.bad) }
+                if r.efficiencyFull { StatusDot(text: "E-cores full", tint: Tint.waiting) }
                 Spacer(minLength: 0)
             }
             let room = snap.room
@@ -859,6 +897,19 @@ struct Card<Content: View>: View {
             .overlay(alignment: .leading) {
                 UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 9).fill(tint).frame(width: 4)
             }
+    }
+}
+
+/// The mark of a job, a turn or a simulator boot that waits for an admit (AdmitWaits): only the admit stops it
+struct NeedsAdmit: View {
+    var body: some View {
+        Label("Needs an admit", systemImage: "hand.raised.fill")
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Tint.waiting))
+            .fixedSize()
     }
 }
 

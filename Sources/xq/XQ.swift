@@ -46,10 +46,32 @@ struct XQ: AsyncParsableCommand {
 
 struct StatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.", aliases: ["st"])
+        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.",
+        discussion: """
+            Shows everyone's jobs, turns, loans and simulator waits on this Mac, not only yours, so it has no --all. \
+            Under the agent policy it starts with what waits for an admit, everyone's too. To wait for your own items \
+            to need an admit, use xq wait --admit (--all for everyone's).
+
+            It answers within a few seconds, however busy the Mac is: the CPU sample, ps, simctl, a policy script \
+            and the lock of the state each have a time limit. What gave no answer in time is said so in its place \
+            (`CPU unknown (took too long)`, `Simulators (as of 42 sec ago, simctl took too long):`), and \
+            `xq log --category probes` shows which one it was.
+
+            --json writes the same snapshot as one JSON object, for scripts. Its field names are stable (see \
+            docs/how-it-works.md, "Machine-readable status"), and `schema` says which shape it is. What gave no \
+            answer in time is named in `late` there.
+            """,
+        aliases: ["st"])
+
+    @Flag(help: "Write the status as one JSON object instead of text.")
+    var json = false
+
+    @Flag(help: "Skip the CPU sample, simctl and the policy script: the simulators are the last list xq kept, with its age.")
+    var fast = false
 
     func run() async throws {
-        output(Format.report(await Snapshot.take()))
+        let snap = await Snapshot.take(fast: fast)
+        output(json ? jsonText(StatusReport(snap)) : Format.report(snap))
     }
 }
 
@@ -61,7 +83,23 @@ struct WaitCommand: AsyncParsableCommand {
         abstract: "Wait until no job runs or waits, including xcodebuild running outside xq, or until one number is done.",
         discussion: """
             With a number, waits for that job or turn to end, or for that simulator's wait and loan (xq sim take) to \
-            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour.
+            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour. Neither \
+            do waits to borrow one, which xq status counts under Waiting.
+
+            With --admit (under the agent policy): waits until something of yours waits for an admit (a job or turn \
+            at the head of the queue, or the boot of a simulator for a loan), until something of yours that the \
+            cursor saw waiting for one no longer does, or until, while something of yours waits for one, a running \
+            job or turn ends or a simulator is given back. Then it prints one line per item \
+            that waits for an admit and per change, says on standard error how to wait for the next change (with \
+            --cursor), and exits 0. Without --cursor, it returns at once if something already waits. Yours are the \
+            items started under the first process above this one that is not a shell: the agent, for a command an \
+            agent runs; the terminal's login (one tab) or tmux, for a person. --owner names that process, and --all \
+            covers everyone's. xq does not judge whether to admit: see xq status (and the MCP tool explain).
+
+            Examples:
+              xq wait --admit
+              xq wait --admit --follow
+              xq wait --admit --cursor "1765520000.250;31;30;1765519990;AAAA1111"
             """)
 
     @Argument(help: "Wait only for this number (a job, a turn, or a simulator loan).")
@@ -73,7 +111,87 @@ struct WaitCommand: AsyncParsableCommand {
     @Option(help: "Seconds the queue must stay empty before it counts as idle (covers gaps between devices).")
     var settle: Double = 10
 
+    @Flag(help: "Under the agent policy: wait until something of yours waits for an admit, or something changes while it does.")
+    var admit = false
+
+    @Option(help: "With --admit: the items under this process are yours (default: the first process above xq that is not a shell).")
+    var owner: Int32?
+
+    @Flag(help: "With --admit: everyone's items, not only yours.")
+    var all = false
+
+    @Flag(help: "With --admit: keep going, and print the new lines each time something changes.")
+    var follow = false
+
+    @Option(help: "With --admit: the cursor from the last answer, so the same picture is not answered again.")
+    var cursor: String?
+
+    @Option(help: "With --admit: give up after this many seconds (default: wait until something changes).")
+    var timeout: Double?
+
+    func validate() throws {
+        if !admit {
+            if owner != nil || all || follow || cursor != nil || timeout != nil {
+                throw ValidationError("--owner, --all, --follow, --cursor and --timeout go with --admit")
+            }
+            return
+        }
+        if number != nil || job != nil { throw ValidationError("--admit waits for admits, not for one number") }
+        if owner != nil, all { throw ValidationError("--owner and --all do not go together") }
+        if let owner, owner <= 1 { throw ValidationError("--owner must be a process id") }
+        if let cursor, AdmitWaits.Cursor(cursor) == nil { throw ValidationError("--cursor \(cursor) is not a cursor xq wait --admit gave") }
+        if let timeout, timeout < 0 { throw ValidationError("--timeout must be 0 or more") }
+    }
+
+    /// xq wait --admit: the shared call (AdmitWaits.wait), once or with --follow until stopped
+    func waitForAdmits() async {
+        let scope: AdmitWaits.Scope = all ? .everyone : owner.map { AdmitWaits.Scope(anchor: $0) } ?? .caller(of: getpid())
+        if let anchor = scope.anchor, Darwin.kill(anchor, 0) != 0, errno == ESRCH { fail("no process \(anchor)", code: 1) }
+        var cursor = self.cursor.flatMap(AdmitWaits.Cursor.init)
+        let deadline = timeout.map { Date().addingTimeInterval($0) }
+        var said: Set<String> = []
+        var policySaid = false
+        while true {
+            let a = await AdmitWaits.wait(scope: scope, cursor: cursor, until: deadline)
+            cursor = a.cursor
+            if a.reason == .policy {
+                if !policySaid { say(a.lines.joined(separator: " ")) }
+                policySaid = true
+                guard follow, deadline.map({ Date() < $0 }) ?? true else { return }
+                // Look again for a change of policy, every 10 s (or until the deadline)
+                try? await Task.sleep(for: .seconds(min(10, max(0.5, deadline?.timeIntervalSinceNow ?? 10))))
+                continue
+            }
+            policySaid = false
+            let lines = admitLines(a)
+            // With --follow, an item that still waits is printed once
+            for l in lines where !follow || !said.contains(l.key) { output(l.text) }
+            said = Set(lines.map(\.key))
+            if !follow {
+                // Why it returned, and what else of the caller's waits (the items and changes are on stdout)
+                for l in a.lines where !l.hasPrefix("Waiting for an admit") && !l.hasPrefix("Changed:") { say(l) }
+                say("to wait for the next change: xq wait --admit\(all ? " --all" : "")\(owner.map { " --owner \($0)" } ?? "") "
+                    + "--cursor \"\(a.cursor.text)\" (figures: xq status, or the MCP tool explain)")
+                return
+            }
+            if a.reason == .deadline { return }
+        }
+    }
+
+    /// One line per item that waits for an admit and per change, and a key that stays the same while an item waits
+    func admitLines(_ a: AdmitWaits.Answer) -> [(key: String, text: String)] {
+        var out: [(String, String)] = []
+        for i in a.waits { out.append(("w\(i.id)", "waits for an admit: " + i.text(now: a.taken))) }
+        for i in a.unknown { out.append(("u\(i.id)", "waits for an admit, owner unknown (its shell has exited): " + i.text(now: a.taken))) }
+        for c in a.changes { out.append(("c\(c.text)", "changed: " + c.text)) }
+        return out
+    }
+
     func run() async throws {
+        if admit {
+            await waitForAdmits()
+            return
+        }
         var last = ""
         var quietSince: Date?
         let start = Date()
@@ -108,7 +226,8 @@ struct WaitCommand: AsyncParsableCommand {
             }
         }
         while true {
-            let snap = await Snapshot.take(sims: false, policy: false)
+            // What this decides (the queue is empty) must rest on a real process table: no time limit
+            let snap = await Snapshot.take(sims: false, policy: false, unlimited: true)
             let busy: String?
             if let job {
                 let st = snap.state
@@ -117,7 +236,8 @@ struct WaitCommand: AsyncParsableCommand {
                     ?? st.leases.first { $0.id == job }.map { "\($0.holder) (has \($0.name))" }
             } else if !snap.idle {
                 var parts = snap.state.running.map { "#\($0.id) \($0.label)" }
-                if !snap.state.waiting.isEmpty { parts.append("\(snap.state.waiting.count) waiting") }
+                // Only the jobs: a wait to borrow a simulator is not waited for here (Snapshot.idle)
+                if let jobs = Format.plural(snap.counts.waitingJobs, "job") { parts.append("\(jobs) waiting") }
                 parts += ProcTable.collapsed(snap.foreign).map { "\($0.displayName) pid \($0.pid) outside xq" }
                 busy = parts.joined(separator: ", ")
             } else {
@@ -278,7 +398,11 @@ struct HistoryCommand: ParsableCommand {
     @Argument(help: "How many to show.")
     var count = 20
 
+    @Flag(help: "Write them as one JSON object (the same shape as recent jobs in xq status --json).")
+    var json = false
+
     func run() throws {
+        if json { return output(jsonText(HistoryReport(Store.readState(), count: count))) }
         let h = Store.readState().history.suffix(count)
         for d in h { output(Format.historyLine(d)) }
         if h.isEmpty { say("no history yet") }
