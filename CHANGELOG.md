@@ -20,6 +20,24 @@ All notable changes to this project are listed here. The format follows
   `xcodebuild` running outside xq. Now a list must include the asking xq itself; `ps` is asked up to three times,
   then the table counts as unknown: jobs and loans wait for a list, idle shutdown skips that round, Shut down by hand
   is refused, and a status names `ps` as late (so `xq sim tidy` shuts nothing down).
+- **`wait_for_admit` and `xq wait --admit` now tell when something of the caller's starts, ends or leaves.** A job
+  admitted from the menu within a couple of seconds, while `ps` was slow, was never seen waiting for an admit by the
+  agent's wait: it started and ended, and `wait_for_admit` said nothing until its deadline, call after call
+  (`Nothing changed` or late). Likewise, after an admit, the end of the build was not told, because nothing of the
+  caller's waited for an admit any more. Now the call also returns (`reason: changed`, first line
+  `Something of yours started, ended or left.`) when a job, turn or wait to borrow a simulator of the caller's
+  (everyone's with `all` / `--all`) that the cursor knew started, was lent its simulator, ended, or left the queue
+  without running, whether or not it ever waited for an admit, and whether or not anything waits for one now. Items
+  of the caller's that appear during the call are followed too. New kinds in `changes`: `started`
+  (`#2 MyApp sample build started (admitted (menu))`), `lent` (`#5 Sketchbook screenshots: iPhone 17e is lent to it`)
+  and `left` (`#3 Sketchbook build left the queue: cancelled`); an end is `ended` as before. The cursor has a sixth
+  part, the caller's items and whether each ran or waited (`...;AAAA1111;30r,31w`); cursors from 0.8.0 still work.
+  xq still only reports facts, and never returns because the Mac has room.
+- `xq wait --admit` without `--timeout` no longer misses everything behind a `ps` that never answers (before, it
+  waited for that `ps` with no limit). One look waits for
+  `ps` and `simctl` at most 60 seconds (and never past the deadline). Without their answer, what the state file and
+  the process tree tell alone (the caller's items that started, ended or left, and what else ended or was given back)
+  is still answered, with `late: true`; with nothing to tell, the call answers `late: true` at its deadline, as before.
 
 ## [0.8.0] - 2026-12-12
 

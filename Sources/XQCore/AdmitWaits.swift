@@ -205,54 +205,72 @@ public enum AdmitWaits {
     ///   jobs ended, so what comes after it ended since. The state keeps times in whole seconds, so times alone would
     ///   miss what ended in the same second as the read;
     /// - returned: the latest time a simulator was given back then (State.simReturned), and the simulators given back
-    ///   at that very time (the first 8 characters of their UDIDs).
-    /// Without lastDone or returned (a cursor made in the tests), the time decides instead.
-    /// Text: "<seconds since 1970>;<numbers>;<lastDone>;<returned seconds>;<UDID prefixes>"
+    ///   at that very time (the first 8 characters of their UDIDs);
+    /// - mine: the caller's jobs, turns and simulator waits in the queue then (everyone's with all), and whether each
+    ///   ran or waited. What became of them is answered whether or not they were seen waiting for an admit: one admitted
+    ///   (from the menu, say) before any look saw it wait, or while ps gave no answer, still starts and ends.
+    /// Without lastDone or returned (a cursor made in the tests), the time decides instead; without mine (a cursor of an
+    /// older xq), what became of the caller's items is answered from the next cursor on.
+    /// Text: "<seconds since 1970>;<numbers>;<lastDone>;<returned seconds>;<UDID prefixes>;<mine>", mine as "1r,2w"
     public struct Cursor: Equatable, Sendable {
+        /// Whether one of the caller's items ran or waited
+        public enum Mark: String, Sendable { case waiting = "w", running = "r" }
+
         public var time: Date
         public var seen: Set<Int>
         public var lastDone: Int?
         public var returned: (at: Date, udids: Set<String>)?
+        public var mine: [Int: Mark]?
 
-        public init(time: Date, seen: Set<Int> = [], lastDone: Int? = nil, returned: (at: Date, udids: Set<String>)? = nil) {
+        public init(time: Date, seen: Set<Int> = [], lastDone: Int? = nil, returned: (at: Date, udids: Set<String>)? = nil,
+                    mine: [Int: Mark]? = nil) {
             self.time = time
             self.seen = seen
             self.lastDone = lastDone
             self.returned = returned
+            self.mine = mine
         }
 
         /// Where state s is now, read at time
-        public init(state s: State, time: Date, seen: Set<Int>) {
+        public init(state s: State, time: Date, seen: Set<Int>, mine: [Int: Mark]? = nil) {
             let latest = s.simReturned.values.max()
             let udids = latest.map { at in Set(s.simReturned.filter { $0.value == at }.keys.map { String($0.prefix(8)) }) } ?? []
             self.init(time: time, seen: seen, lastDone: s.history.last?.id ?? 0,
-                      returned: (latest ?? Date(timeIntervalSince1970: 0), udids))
+                      returned: (latest ?? Date(timeIntervalSince1970: 0), udids), mine: mine)
         }
 
         public static func == (a: Cursor, b: Cursor) -> Bool {
             a.time == b.time && a.seen == b.seen && a.lastDone == b.lastDone && a.returned?.at == b.returned?.at
-                && a.returned?.udids == b.returned?.udids
+                && a.returned?.udids == b.returned?.udids && a.mine == b.mine
         }
 
         public init?(_ text: String) {
             let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ";", omittingEmptySubsequences: false)
-            guard parts.count == 2 || parts.count == 5, let t = Double(parts[0]) else { return nil }
+            guard [2, 5, 6].contains(parts.count), let t = Double(parts[0]) else { return nil }
             var seen: Set<Int> = []
             for n in parts[1].split(separator: ",") {
                 guard let i = Int(n.trimmingCharacters(in: CharacterSet(charactersIn: "# "))) else { return nil }
                 seen.insert(i)
             }
             self.init(time: Date(timeIntervalSince1970: t), seen: seen)
-            guard parts.count == 5 else { return }
+            guard parts.count >= 5 else { return }
             guard let done = Int(parts[2]), let at = Double(parts[3]) else { return nil }
             lastDone = done
             returned = (Date(timeIntervalSince1970: at), Set(parts[4].split(separator: ",").map(String.init)))
+            guard parts.count == 6 else { return }
+            var mine: [Int: Mark] = [:]
+            for e in parts[5].split(separator: ",") {
+                guard let m = e.last.flatMap({ Mark(rawValue: String($0)) }), let i = Int(e.dropLast()) else { return nil }
+                mine[i] = m
+            }
+            self.mine = mine
         }
 
         public var text: String {
             var t = String(format: "%.3f", time.timeIntervalSince1970) + ";" + seen.sorted().map(String.init).joined(separator: ",")
             if let lastDone, let returned {
                 t += ";\(lastDone);\(Int(returned.at.timeIntervalSince1970));" + returned.udids.sorted().joined(separator: ",")
+                if let mine { t += ";" + mine.sorted { $0.key < $1.key }.map { "\($0.key)\($0.value.rawValue)" }.joined(separator: ",") }
             }
             return t
         }
@@ -281,7 +299,8 @@ public enum AdmitWaits {
     public enum Reason: String, Sendable {
         /// Something of the caller's (or with all, anyone's) waits for an admit that did not before
         case waits
-        /// While something waits for an admit, a running job or turn ended, or a simulator was given back
+        /// While something waits for an admit, a running job or turn ended, or a simulator was given back; or something
+        /// of the caller's (anyone's with all) in the cursor's mine started, was lent its simulator, ended or left
         case changed
         /// Nothing of the above before the deadline
         case deadline
@@ -291,7 +310,9 @@ public enum AdmitWaits {
 
     /// Something that changed since the cursor
     public struct Change: Equatable, Sendable {
-        /// ended (a job or turn that ran), returned (a simulator), noLonger (an item no longer waits for an admit)
+        /// ended (a job or turn that ran), returned (a simulator), noLonger (an item no longer waits for an admit),
+        /// started (one of the caller's jobs or turns), lent (one of the caller's simulator waits got its simulator),
+        /// left (one of the caller's items left the queue without running)
         public var kind: String
         public var id: Int?
         public var text: String
@@ -334,8 +355,9 @@ public enum AdmitWaits {
         /// What to pass to the next call
         public var cursor: Cursor
         public var taken: Date
-        /// ps or simctl gave no answer before the deadline: what waits for an admit is not known (waits, unknown,
-        /// others and changes are empty, and the cursor is the one the call was given)
+        /// ps or simctl gave no answer in time: what waits for an admit is not known (waits, unknown and others are
+        /// empty). changes then holds only what the state file tells without them (what started, ended, left or was
+        /// given back); with none, the cursor is the one the call was given
         public var late = false
 
         /// Lines for people and agents (without how to call again: each entry says that its own way)
@@ -346,6 +368,8 @@ public enum AdmitWaits {
             case .waits?: out.append("Something new waits for an admit.")
             case .changed?:
                 out.append(changes.contains { $0.kind == "noLonger" } ? "Something stopped waiting for an admit."
+                           : changes.contains { Self.own.contains($0.kind) } || ownEnded
+                           ? (all ? "Something started, ended or left." : "Something of yours started, ended or left.")
                            : "Something ended while something waits for an admit.")
             case .deadline?: out.append("Nothing changed before the deadline.")
             case .policy?:
@@ -355,6 +379,7 @@ public enum AdmitWaits {
             }
             if late {
                 out.append("Not known what waits for an admit: ps or simctl gave no answer before the deadline.")
+                if !changes.isEmpty { out.append("Changed: " + changes.map(\.text).joined(separator: "; ")) }
                 return out
             }
             out.append("Waiting for an admit (\(whose)\(waits.count)): "
@@ -370,6 +395,11 @@ public enum AdmitWaits {
             if !changes.isEmpty { out.append("Changed: " + changes.map(\.text).joined(separator: "; ")) }
             return out
         }
+
+        /// Kinds of change that only the caller's items make
+        static let own: Set<String> = ["started", "lent", "left"]
+        /// One of the caller's items in the cursor's mine ended (its change is the kind ended, as anyone's)
+        var ownEnded = false
 
         public var json: [String: Any] {
             [
@@ -449,11 +479,64 @@ public enum AdmitWaits {
         }
         let ended = changes.contains { $0.kind != "noLonger" }
         let stopped = changes.contains { $0.kind == "noLonger" }
+        let current = mine(st, scope: scope, lineage: lineage)
+        let (own, ownEnded) = ownChanges(st, mine: current, cursor: cursor, answered: Set(changes.compactMap(\.id)))
+        changes += own
         let reason: Reason? = !now.subtracting(cursor.seen).isEmpty ? .waits
-            : (stopped || (!now.isEmpty && ended)) ? .changed
+            : (stopped || !own.isEmpty || ownEnded || (!now.isEmpty && ended)) ? .changed
             : deadlinePassed ? .deadline : nil
-        return Answer(reason: reason, policy: policy, all: all, waits: waits, unknown: unknown, others: others,
-                      changes: changes, cursor: Cursor(state: st, time: p.taken, seen: now), taken: p.taken)
+        var a = Answer(reason: reason, policy: policy, all: all, waits: waits, unknown: unknown, others: others,
+                       changes: changes, cursor: Cursor(state: st, time: p.taken, seen: now, mine: current), taken: p.taken)
+        a.ownEnded = ownEnded
+        return a
+    }
+
+    /// The caller's jobs, turns and simulator waits in the queue (everyone's with all), and whether each runs. Only
+    /// the state file and the kernel's process tree: no ps
+    static func mine(_ st: State, scope: Scope, lineage: Lineage) -> [Int: Cursor.Mark] {
+        let ours = { (pid: Int32) in lineage.parent(pid) != nil && scope.whose(pid, lineage: lineage) == .mine }
+        var out: [Int: Cursor.Mark] = [:]
+        for j in st.jobs where ours(j.wrapperPid) { out[j.id] = j.phase == .running ? .running : .waiting }
+        for w in st.simWaits where ours(w.waiter) { out[w.id] = .waiting }
+        return out
+    }
+
+    /// What became of the items in cursor.mine, now that the caller's items are current: started, lent, left, and
+    /// whether one of them ended (that change is already in the list of what ended). answered: numbers that already
+    /// have a change (an item that no longer waits for an admit says what became of it)
+    static func ownChanges(_ st: State, mine current: [Int: Cursor.Mark], cursor: Cursor,
+                           answered: Set<Int>) -> (changes: [Change], ended: Bool) {
+        guard let before = cursor.mine else { return ([], false) }
+        let endedIds = Set(cursor.ended(in: st).filter { $0.started != nil }.map(\.id))
+        var out: [Change] = []
+        var ended = false
+        for (id, was) in before.sorted(by: { $0.key < $1.key }) {
+            if let now = current[id] {
+                guard was == .waiting, now == .running, !answered.contains(id),
+                      let j = st.jobs.first(where: { $0.id == id }) else { continue }
+                let how = j.decision.map { " (\($0.text))" } ?? ""
+                out.append(Change(kind: "started", id: id, text: "#\(id) \(j.label) started\(how)"))
+                continue
+            }
+            // Still in the queue but no longer counted as the caller's (its waiter has exited): tidy removes it
+            if st.jobs.contains(where: { $0.id == id }) || st.simWaits.contains(where: { $0.id == id }) { continue }
+            if endedIds.contains(id) {
+                ended = true
+                continue
+            }
+            if answered.contains(id) { continue }
+            if was == .waiting, let l = st.leases.first(where: { $0.id == id }) {
+                out.append(Change(kind: "lent", id: id, text: "#\(id) \(l.label): \(l.name) is lent to it"))
+                continue
+            }
+            if let d = st.history.last(where: { $0.id == id }) {
+                if d.started != nil { continue }  // it ended before the cursor's last finished job: told then
+                out.append(Change(kind: "left", id: id, text: "#\(id) \(d.label) left the queue: \(Format.status(d.status))"))
+                continue
+            }
+            out.append(Change(kind: "left", id: id, text: "#\(id) left the queue"))
+        }
+        return (out, ended)
     }
 
     /// What became of number id, which waited for an admit
@@ -518,9 +601,13 @@ public enum AdmitWaits {
     /// Waits until a look answers (Reason), or until the deadline (nil: none), and returns that answer. The state file
     /// is read every `every`; the queue is looked at with ps (and simctl) only when the parts of it that bear on
     /// admits changed, and every `recheck` seconds (programs outside xq and booted simulators change without it).
+    /// One look waits for ps and simctl for at most `lookLimit` (and never past the deadline). While they give no
+    /// answer, what the state file tells alone (the caller's items that started, ended or left) is still answered,
+    /// marked late; with nothing to tell, the call goes on until the deadline, then says that it does not know.
     /// cursor: from the last answer (nil: now, with nothing seen, so whatever waits already is answered at once)
     public static func wait(scope: Scope, cursor given: Cursor?, until deadline: Date?, lineage: Lineage = .kernel,
-                            every: Duration = .seconds(2), recheck: TimeInterval = 30) async -> Answer {
+                            every: Duration = .seconds(2), recheck: TimeInterval = 30,
+                            lookLimit: Duration = .seconds(60)) async -> Answer {
         // Without a cursor: from the first read, with nothing seen
         var cursor = given
         var cache: (key: State, config: Config, picture: Picture, at: Date)?
@@ -535,25 +622,66 @@ public enum AdmitWaits {
                 p.taken = Date()
             } else {
                 // On a very busy Mac ps can take minutes: a look never runs past the deadline (by more than a
-                // second or two). If it would, the call ends there, saying that it does not know
-                let left = deadline.map { Duration.milliseconds(max(1_000, Int($0.timeIntervalSinceNow * 1_000))) }
-                guard let fresh = await picture(state: st, config: cfg, within: left) else {
-                    Log.probes.notice("wait for an admit: ps or simctl gave no answer before the deadline")
-                    var a = Answer(reason: .deadline, policy: Policy.name(cfg), all: scope.anchor == nil, waits: [], unknown: [],
-                                   others: [], changes: [], cursor: cursor ?? Cursor(state: st, time: Date(), seen: []), taken: Date())
-                    a.late = true
-                    return a
+                // second or two), nor past lookLimit
+                let toDeadline = deadline.map { Duration.milliseconds(max(1_000, Int($0.timeIntervalSinceNow * 1_000))) }
+                let limit = toDeadline.map { min($0, lookLimit) } ?? lookLimit
+                guard let fresh = await picture(state: st, config: cfg, within: limit) else {
+                    Log.probes.notice("wait for an admit: ps or simctl gave no answer within \(limit.components.seconds, privacy: .public) s")
+                    let passed = Task.isCancelled || deadline.map { Date() >= $0 } ?? false
+                    if let a = withoutProbes(state: st, config: cfg, scope: scope, lineage: lineage, cursor: cursor,
+                                             deadlinePassed: passed) {
+                        return a
+                    }
+                    try? await Task.sleep(for: every)
+                    continue
                 }
                 p = fresh
                 cache = (k, cfg, p, p.taken)
             }
             let passed = Task.isCancelled || deadline.map { Date() >= $0 } ?? false
-            let from = cursor ?? Cursor(state: st, time: p.taken, seen: [])
+            var from = cursor ?? Cursor(state: st, time: p.taken, seen: [])
             let a = look(p, scope: scope, lineage: lineage, cursor: from, deadlinePassed: passed)
             if a.reason != nil { return a }
+            // Keep what this call started from; items of the caller's that came since are followed from now on
+            from.mine = (from.mine ?? [:]).merging(a.cursor.mine ?? [:]) { old, _ in old }
             cursor = from
             try? await Task.sleep(for: every)
         }
+    }
+
+    /// When ps or simctl gave no answer: what the state file and the process tree tell alone. An answer when
+    /// something of the caller's in the cursor's mine started, ended or left (with what else ended or was given back
+    /// since), or when the deadline passed; nil to go on waiting. Marked late either way: what waits for an admit is
+    /// not known
+    static func withoutProbes(state st: State, config cfg: Config, scope: Scope, lineage: Lineage, cursor: Cursor?,
+                              deadlinePassed: Bool) -> Answer? {
+        let now = Date()
+        func late(_ reason: Reason, _ changes: [Change], _ next: Cursor, ownEnded: Bool = false) -> Answer {
+            var a = Answer(reason: reason, policy: Policy.name(cfg), all: scope.anchor == nil, waits: [], unknown: [],
+                           others: [], changes: changes, cursor: next, taken: now)
+            a.late = true
+            a.ownEnded = ownEnded
+            return a
+        }
+        if Policy.byAgent(cfg), let cursor, cursor.mine != nil {
+            let current = mine(st, scope: scope, lineage: lineage)
+            var changes: [Change] = []
+            for d in cursor.ended(in: st) where d.started != nil {
+                let took = d.started.map { " after " + Format.duration(Int(d.ended.timeIntervalSince($0))) } ?? ""
+                changes.append(Change(kind: "ended", id: d.id, text: "#\(d.id) \(d.label) (\(d.project)) ended: \(Format.status(d.status))\(took)"))
+            }
+            for (udid, _) in cursor.returns(in: st) {
+                changes.append(Change(kind: "returned", id: nil, text: "simulator \(udid.prefix(8)) was given back"))
+            }
+            let (own, ownEnded) = ownChanges(st, mine: current, cursor: cursor, answered: [])
+            if !own.isEmpty || ownEnded {
+                // What waits for an admit is not known: the next call compares with the numbers seen before
+                return late(.changed, changes + own, Cursor(state: st, time: now, seen: cursor.seen, mine: current),
+                            ownEnded: ownEnded)
+            }
+        }
+        guard deadlinePassed else { return nil }
+        return late(.deadline, [], cursor ?? Cursor(state: st, time: now, seen: []))
     }
 }
 

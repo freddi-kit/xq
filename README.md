@@ -153,7 +153,7 @@ and says why (see
 | `xq guide` | How an agent (or you) should work through xq, in Markdown; the MCP tool `guide` returns the same |
 | `xq status [--json] [--fast]` (`st`) | The machine (the CPU now and over the last minute), running jobs, everything that waits (jobs, then waits to borrow a simulator: `Waiting: 2 (1 job, 1 simulator)`), simulators, recent jobs. A job that uses a simulator loan shows it on its line (`iPhone 17e (uses loan #10)`), so the two count as one (see [What runs and what waits](docs/how-it-works.md#what-runs-and-what-waits-one-count)). Answers within a few seconds however busy the Mac is (see [A status on a very busy Mac](docs/how-it-works.md#a-status-on-a-very-busy-mac)). `--fast` skips the CPU sample, `simctl` and the policy script, and shows the last list of simulators. `--json` writes the same as one JSON object with stable field names, for scripts (see [Machine-readable status](docs/how-it-works.md#machine-readable-status-xq-status---json)) |
 | `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans, and waits to borrow a simulator, do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
-| `xq wait --admit [--cursor C] [--follow] [--owner PID \| --all] [--timeout S]` | Under the `agent` policy: wait until something of yours waits for an admit, or something ends while it does; prints one line per item and change (see [Knowing what waits for an admit](docs/policies.md#knowing-what-waits-for-an-admit)) |
+| `xq wait --admit [--cursor C] [--follow] [--owner PID \| --all] [--timeout S]` | Under the `agent` policy: wait until something of yours waits for an admit, something ends while it does, or something of yours starts, ends or leaves the queue; prints one line per item and change (see [Knowing what waits for an admit](docs/policies.md#knowing-what-waits-for-an-admit)) |
 | `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please). A turn is taken back without a signal |
 | `xq front N` | Move a waiting job to the front of the queue |
 | `xq admit N [--reason R]` | Let a waiting job start without the room check (see [Admit and hold](docs/policies.md#admit-and-hold)) |
@@ -322,7 +322,7 @@ The agent then has these tools:
 | Tool | What it does |
 |---|---|
 | `status` | The same as `xq status`, as text and as JSON (the object of `xq status --json`, as structured content): the machine, running and waiting jobs and why the first one waits, waits to borrow a simulator (`simulatorWaits`), how many run and wait (`counts`), programs outside xq, simulators, recent jobs. What gave no answer in time is named in `late`; `fast` is `xq status --fast`. Under the `agent` policy, it starts with what waits for an admit (JSON: `waitingForAdmit`) |
-| `wait_for_admit` | Under the `agent` policy, wait (up to `wait` seconds) until something of the agent's waits for an admit, or something ends while it does; the same as `xq wait --admit` |
+| `wait_for_admit` | Under the `agent` policy, wait (up to `wait` seconds) until something of the agent's waits for an admit, something ends while it does, or something of the agent's starts, ends or leaves the queue; the same as `xq wait --admit` |
 | `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, and the full `ctx` |
 | `history` | Finished jobs |
 | `admit`, `hold`, `release` | Let a job past the room check, keep it waiting with a reason, or undo either |
@@ -343,8 +343,9 @@ With the built-in **`agent` policy**, every job beyond `slots` waits until the a
 admits it. That agent may be the one that started the job, so an agent should run `xq run` in the background, not
 in a call that blocks it, to be able to check `status` and `admit` it (`xq guide` says so). xq does not decide when
 to admit; it tells the agent what waits for an admit and what changed. The agent calls `wait_for_admit` (or runs
-`xq wait --admit`), which returns when something of the agent's starts or stops waiting for an admit, or when a job
-ends or a simulator is given back while something waits; the agent reads `explain` and `status`, then admits, holds, or waits again
+`xq wait --admit`), which returns when something of the agent's starts or stops waiting for an admit, when a job
+ends or a simulator is given back while something waits, or when a job, turn or simulator wait of the agent's starts,
+is lent its simulator, ends or leaves the queue (whether or not it ever waited for an admit); the agent reads `explain` and `status`, then admits, holds, or waits again
 with the cursor from the answer. `xq status`, the MCP tool `status` and the menu bar (**Needs an admit**) show what
 waits for an admit too. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
 [Knowing what waits for an admit](docs/policies.md#knowing-what-waits-for-an-admit) and

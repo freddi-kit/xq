@@ -1,16 +1,18 @@
 import Foundation
 import MCP
 
-/// The MCP tool wait_for_admit: under the agent policy, waits until something of this agent's waits for an admit, or
-/// until something ends while it does (AdmitWaits.wait, shared with xq wait --admit). It reports facts; the agent
-/// decides whether to admit, hold or wait again
+/// The MCP tool wait_for_admit: under the agent policy, waits until something of this agent's waits for an admit,
+/// until something ends while it does, or until something of this agent's starts, ends or leaves (AdmitWaits.wait,
+/// shared with xq wait --admit). It reports facts; the agent decides whether to admit, hold or wait again
 extension XQMCP {
     static let waitForAdmitTool = Tool(name: "wait_for_admit", description: """
         Under the agent policy: wait until something of yours waits for an admit (a job or turn at the head of the \
         queue, or the boot of a simulator for a loan), until something of yours that the cursor saw waiting for one \
         no longer does (it started, was admitted or held, left, or its loan began), until, while something of yours \
-        waits for one, a running job or turn ends or a simulator is given back, or until `wait` seconds pass (if ps \
-        or simctl gives no answer by then, the answer says so with late: true). The answer lists what waits for \
+        waits for one, a running job or turn ends or a simulator is given back, until something of yours that the \
+        cursor knew (a job, a turn, a simulator wait) starts, is lent its simulator, ends or leaves the queue \
+        (admitted by anyone, seen waiting or not), or until `wait` seconds pass. If ps or simctl gives no answer \
+        (a very busy Mac), the answer says so with late: true, and still tells what of yours started, ended or left. The answer lists what waits for \
         an admit (number, label, kind, how long), what else of yours waits and why, and what changed, plus a cursor. \
         xq does not judge whether to admit: read explain (job: <number>) and status for the figures, then admit, \
         hold, or leave it and call wait_for_admit again with the cursor, so the same picture is not answered again. \

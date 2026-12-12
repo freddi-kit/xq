@@ -178,29 +178,41 @@ changed:
   or `xq wait --admit` for a harness that wakes an agent when a background command exits, and for people. It returns
   when something of the caller's starts waiting for an admit, when something of the caller's that the cursor saw
   waiting for one no longer waits (it started, was admitted or held, left, or its loan began), when, while something
-  of the caller's waits for one, a job or turn that ran ends or a simulator is given back (or shut down by xq), or at
-  the deadline. If ps or simctl gives no answer before the deadline (a very busy Mac), it returns then, saying that
-  it does not know what waits (`late: true`), with the cursor it was given. It never returns because the Mac has
-  room. Its answer lists what waits for an admit (number, label, kind, how long), what else of
-  the caller's waits and why, what changed, and a cursor.
+  of the caller's waits for one, a job or turn that ran ends or a simulator is given back (or shut down by xq), when
+  something of the caller's that the cursor knew (a job or turn, waiting or running, or a wait to borrow a simulator)
+  starts, is lent its simulator, ends, or leaves the queue without running, or at the deadline. That last case does
+  not depend on admits: the item need not ever have waited for one, and nothing need wait for one now, so the end of
+  a build the agent admitted is told too, and so is a job admitted from the menu before the agent saw it wait. Items
+  of the caller's that appear during the call are followed too: a job queued, admitted and ended within one call ends
+  that call. One look waits for ps and simctl at most 60 seconds (and never past the deadline). If they give no
+  answer (a very busy Mac), what the state file and the process tree tell alone is still answered, with
+  `late: true`: the caller's items that started, ended or left, and what else ended or was given back. With nothing
+  to tell, the call goes on until the deadline and then says that it does not know what waits (`late: true`), with
+  the cursor it was given. It never returns because the Mac has room. Its answer lists what waits for an admit
+  (number, label, kind, how long), what else of the caller's waits and why, what changed (`changes`, each with a
+  kind: `noLonger`, `ended`, `returned`, `started`, `lent` or `left`), and a cursor. When something of the caller's
+  started, ended or left, the answer starts with `Something of yours started, ended or left.` (with `all`:
+  `Something started, ended or left.`).
 
 The agent then reads `explain` and `status` for the figures, and admits, holds, or leaves it, and calls the wait again
-with the cursor. The cursor (such as `1765520000.250;31;30;1765519990;AAAA1111`) says where the last answer left
-off: when it was read, what waited for an admit then, the last finished job in the history, and the simulators given
-back last. A call with it returns only for something new, so an agent that decided "not yet" is not woken by the same
-picture. Without a cursor, a call returns at once if something already waits. The cursor is worked out from the state
+with the cursor. The cursor (such as `1765520000.250;31;30;1765519990;AAAA1111;30r,31w`) says where the last answer
+left off: when it was read, what waited for an admit then, the last finished job in the history, the simulators given
+back last, and the caller's items then and whether each ran (`r`) or waited (`w`). A cursor with five parts (from
+0.8.0) still works; the caller's items are then followed from the cursor of the next answer. A call with a cursor
+returns only for something new, so an agent that decided "not yet" is not woken by the same picture. Without a cursor, a call returns at once if something already waits. The cursor is worked out from the state
 file (the history of finished jobs, in the order they ended, and when each simulator was given back), so nothing new
 is stored, and it works across xq processes and after the MCP server restarts.
 
 ```sh
-xq wait --admit                      # returns when something of yours waits for an admit, or changes while it does
+xq wait --admit                      # returns when something of yours waits for an admit, or starts, ends or leaves
 xq wait --admit --cursor "<cursor>"  # the next change after the answer that gave the cursor
 xq wait --admit --follow             # keeps printing a line for each change (a monitor for a whole session)
 xq wait --admit --all --timeout 60   # everyone's, for at most a minute
 ```
 
 `xq wait --admit` prints one line per item and per change on standard output
-(`waits for an admit: #31 MyApp sample build (2 min)`, `changed: #30 Widgets tests (Widgets) ended: succeeded after 3 min`),
+(`waits for an admit: #31 MyApp sample build (2 min)`, `changed: #31 MyApp sample build started (admitted (menu))`,
+`changed: #30 Widgets tests (Widgets) ended: succeeded after 3 min`),
 says on standard error why it returned and how to wait for the next change, and exits 0.
 
 **Whose items.** By default the call covers the caller's own jobs, turns, loans and simulator waits: those whose
