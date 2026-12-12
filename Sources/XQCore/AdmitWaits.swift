@@ -461,6 +461,15 @@ public enum AdmitWaits {
         return "it is gone"
     }
 
+    /// Adds to an answer the numbers that stopped waiting for an admit during the call (gone), unless they wait
+    /// again or are told already
+    static func report(_ gone: Set<Int>, in a: inout Answer, picture p: Picture) {
+        let told = Set(a.changes.filter { $0.kind == "noLonger" }.compactMap(\.id))
+        for id in gone.subtracting(a.cursor.seen).subtracting(told).sorted() {
+            a.changes.append(Change(kind: "noLonger", id: id, text: "#\(id) no longer waits for an admit: " + after(id, in: p)))
+        }
+    }
+
     // MARK: The call
 
     /// Reads the queue with fresh facts: the head's blocker and each simulator wait's step. ps runs only when
@@ -506,6 +515,7 @@ public enum AdmitWaits {
         // Without a cursor: from the first read, with nothing seen
         var cursor = given
         var cache: (key: State, config: Config, picture: Picture, at: Date)?
+        var gone: Set<Int> = []
         while true {
             let st = Store.readState()
             let cfg = Store.config()
@@ -521,9 +531,14 @@ public enum AdmitWaits {
             }
             let passed = Task.isCancelled || deadline.map { Date() >= $0 } ?? false
             let from = cursor ?? Cursor(state: st, time: p.taken, seen: [])
-            let a = look(p, scope: scope, lineage: lineage, cursor: from, deadlinePassed: passed)
-            if a.reason != nil { return a }
-            // Something that stops waiting for an admit and waits again later is new again
+            var a = look(p, scope: scope, lineage: lineage, cursor: from, deadlinePassed: passed)
+            if a.reason != nil {
+                report(gone, in: &a, picture: p)
+                return a
+            }
+            // Something that stops waiting for an admit and waits again later is new again; that it stopped is
+            // still told when the call answers
+            gone.formUnion(from.seen.subtracting(a.cursor.seen))
             cursor = from
             cursor?.seen.formIntersection(a.cursor.seen)
             try? await Task.sleep(for: every)

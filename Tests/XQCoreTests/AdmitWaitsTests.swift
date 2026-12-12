@@ -427,6 +427,26 @@ import Testing
         }
     }
 
+    /// An item that stopped waiting for an admit earlier in the same call is still told when the call answers
+    @Test func whatStoppedWaitingDuringTheCallIsTold() {
+        let now = Date()
+        var s = queue(now: now)
+        _ = s.decide(2, .init(kind: .admit, reason: nil, by: "xq admit"))
+        let p = picture(s, now: now)
+        var a = AdmitWaits.look(p, scope: me, lineage: Self.tree, cursor: AdmitWaits.Cursor(state: s, time: now, seen: []),
+                                deadlinePassed: true)
+        AdmitWaits.report([2, 7], in: &a, picture: p)
+        #expect(a.changes.map(\.text) == ["#2 no longer waits for an admit: admitted (xq admit)",
+                                          "#7 no longer waits for an admit: it is gone"])
+        // Told once, and not when it waits again
+        AdmitWaits.report([2], in: &a, picture: p)
+        #expect(a.changes.count == 2)
+        a.cursor.seen = [9]
+        a.changes = []
+        AdmitWaits.report([9], in: &a, picture: p)
+        #expect(a.changes.isEmpty)
+    }
+
     @Test func theCallLooksAgainOnlyWhenTheQueueChanged() {
         var s = queue(now: Date())
         let k = AdmitWaits.key(s)
