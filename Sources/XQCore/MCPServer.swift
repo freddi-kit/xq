@@ -87,9 +87,15 @@ public enum XQMCP {
                 "outside": list("Watched programs running outside xq."),
                 "simulators": list("Simulators worth showing; left out when simulators were not read."),
                 "recent": list("Recently finished jobs, newest first."),
+                "late": ["type": "array", "items": s, "description": """
+                    What gave no answer in time: cpu, processes, simulators, policy, lock. Empty when all answered.
+                    """],
+                "simulatorsAsOf": ["type": "string", "format": "date-time", "description": """
+                    Set when the simulators are the last list xq kept, not one made just now: when that list was made.
+                    """],
             ],
             "required": ["schema", "version", "taken", "policy", "config", "slots", "slotText", "room", "policyAnswer", "machine",
-                         "counts", "running", "waiting", "simulatorWaits", "outside", "recent"],
+                         "counts", "running", "waiting", "simulatorWaits", "outside", "recent", "late"],
         ]
     }()
 
@@ -107,10 +113,18 @@ public enum XQMCP {
             sim_take) lists it in its `loans`, and the loan names the job in `usedBy`: the two are one piece of \
             work, counted once, so `counts.running` is the number of builds and tests under way. Read this first. \
             The structured content is the JSON of `xq status --json` (its field names are stable; `schema` says \
-            which shape it is), so read fields from it rather than from the text.
+            which shape it is), so read fields from it rather than from the text. It answers within a few seconds, \
+            however busy the Mac is: what gave no answer in time (the CPU sample, ps, simctl, a policy script) is \
+            named in `late`, and the text says so in its place; simulators are then the last list xq kept \
+            (`simulatorsAsOf`). Do not admit a job on a status with `late` entries: ask again, or use explain, which \
+            waits for real answers.
             """,
              inputSchema: schema([
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
+                "fast": ["type": "boolean", "description": """
+                    Skip the CPU sample, simctl and the policy script, like `xq status --fast`: simulators are the \
+                    last list xq kept. Default false.
+                    """],
                 "history": ["type": "integer", "description": "How many recent jobs to include. Default 5."],
              ]), annotations: readOnly, outputSchema: statusOutputSchema),
         takeTool,
@@ -230,7 +244,7 @@ public enum XQMCP {
     static func run(_ name: String, _ a: Arguments) async throws -> Answer {
         switch name {
         case "status":
-            let snap = await Snapshot.take(sims: a.bool("simulators") ?? true)
+            let snap = await Snapshot.take(sims: a.bool("simulators") ?? true, fast: a.bool("fast") ?? false)
             return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy())
         case "explain":
             let id = try a.optionalJob()
@@ -279,7 +293,10 @@ public enum XQMCP {
         case "sim_list":
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
             let limit = snap.config.maxBootedSimulators.map { "at most \($0) simulators booted (\(snap.sims.filter(\.booted).count) now)\n" } ?? ""
-            return Answer(text: snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
+            // Not a list made just now (simctl or ps gave no answer in time): said first
+            let notes = [(snap.simsNote ?? snap.noSimsText).map { "simulators: \($0)\n" }, snap.processesNote.map { "processes: \($0)\n" }]
+                .compactMap { $0 }.joined()
+            return Answer(text: notes + (snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n")),
                           json: StatusReport.object(SimListReport(snap)))
         case "sim_limit":
             if let n = a.int("max") {

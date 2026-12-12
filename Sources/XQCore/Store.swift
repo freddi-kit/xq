@@ -117,6 +117,29 @@ public enum Store {
         defer { close(fd) }
         guard flock(fd, LOCK_EX) == 0 else { throw XQError.io("cannot take the lock") }
         defer { flock(fd, LOCK_UN) }
+        return try change(body)
+    }
+
+    /// The same, but gives up (nil, and nothing is changed) when the lock cannot be taken within limit: for display,
+    /// which must not wait for whoever holds the lock on a Mac too busy to let it go. A nil limit waits like update
+    public static func update<T>(within limit: Duration?, _ body: (inout State) throws -> T) async throws -> T? {
+        guard let limit else { return try update(body) }
+        try ensureDirectory()
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, 0o644)
+        guard fd >= 0 else { throw XQError.io("cannot open lock file: \(lockURL.path)") }
+        defer { close(fd) }
+        let deadline = ContinuousClock.now + limit
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK || errno == EINTR else { throw XQError.io("cannot take the lock") }
+            if ContinuousClock.now >= deadline || Task.isCancelled { return nil }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        defer { flock(fd, LOCK_UN) }
+        return try change(body)
+    }
+
+    /// Reads the state, lets body modify it, and writes it back. The caller holds the lock
+    private static func change<T>(_ body: (inout State) throws -> T) throws -> T {
         var state = readState()
         let before = state
         let result = try body(&state)

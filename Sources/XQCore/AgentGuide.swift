@@ -88,6 +88,9 @@ public enum AgentGuide {
         other jobs only when the person you work for asks.
         - Under the agent policy, a job beyond the slots (your take too) waits until someone admits it. Look with \
         explain first, then admit it if the Mac has room.
+        - status answers within a few seconds, however busy the Mac is. What it could not learn in time is named in \
+        `late` (and in the text: `CPU unknown (took too long)`, `ps took too long`, simulators `as of` some time \
+        ago). Do not admit on such a status: explain waits for real answers.
         - policy_use and config_use change the settings for everyone: only when asked.
         - If xq is missing or does not work, say so. Do not run xcodebuild or use simulators without it.
         """

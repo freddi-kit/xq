@@ -19,6 +19,8 @@ struct SimCommand: AsyncParsableCommand {
 
         func run() async throws {
             let snap = await Snapshot.take(policy: false)
+            // On stderr, so the JSON or the lines on stdout stay as they are
+            notOwnList(snap)
             if json { return output(jsonText(SimListReport(snap))) }
             for s in snap.sims { output(Format.simLine(s, in: snap)) }
         }
@@ -201,6 +203,7 @@ struct SimCommand: AsyncParsableCommand {
             let stopped = await Sims.shutdownIdle(sims: await Sims.list())
             for s in stopped { say("shut down: \(s.name) (\(s.os)) \(s.udid.prefix(8))") }
             let snap = await Snapshot.take(policy: false)
+            notOwnList(snap)
             for s in snap.sims where s.booted { output(Format.simLine(s, in: snap)) }
         }
     }
@@ -213,7 +216,8 @@ struct SimCommand: AsyncParsableCommand {
         var yes = false
 
         func run() async throws {
-            let snap = await Snapshot.take(policy: false)
+            // What is shut down must rest on a real list and a real process table: no time limit, no kept list
+            let snap = await Snapshot.take(policy: false, unlimited: true)
             if !snap.idle { fail("jobs are running or waiting, so nothing is shut down (see xq status)", code: 1) }
             let leased = Set(snap.state.leases.map(\.udid))
             let targets = snap.sims.filter { $0.booted && !leased.contains($0.udid) && !snap.config.keepBooted.contains($0.udid) }
@@ -230,6 +234,13 @@ struct SimCommand: AsyncParsableCommand {
             if !yes { say("listed only. To shut them down: xq sim tidy --yes") }
         }
     }
+}
+
+/// Says so (on stderr, so the lines scripts read stay as they are) when the simulators shown are not a list made
+/// just now, or when ps gave no answer, so that who uses a simulator outside xq is unknown
+func notOwnList(_ snap: Snapshot) {
+    if let note = snap.simsNote ?? snap.noSimsText { say("simulators: \(note)") }
+    if let note = snap.processesNote { say("processes: \(note)") }
 }
 
 /// The number of the wait a signal withdraws (it changes if the wait has to get in line again)

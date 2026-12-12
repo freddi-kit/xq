@@ -44,6 +44,13 @@ public struct StatusReport: Codable, Equatable, Sendable {
     public var simulators: [SimInfo]?
     /// Recently finished jobs, newest first
     public var recent: [DoneInfo]
+    /// What gave no answer within its time limit (Probes.Probe: cpu, processes, simulators, policy, lock), sorted;
+    /// empty when all answered. While processes is here, outside is empty because it is unknown, not because nothing
+    /// runs outside xq
+    public var late: [String]
+    /// Set when simulators is the last list xq kept (simctl gave no answer in time, or xq status --fast), not one made
+    /// just now: when that list was made
+    public var simulatorsAsOf: Date?
 
     /// The shape of the JSON of xq status --json, xq history --json, xq sim list --json and the MCP tools status,
     /// history and sim_list
@@ -72,6 +79,8 @@ public struct StatusReport: Codable, Equatable, Sendable {
         outside = ProcTable.collapsed(snap.foreign).map(Outside.init)
         simulators = snap.sims.isEmpty ? nil : snap.notableSims.map { SimInfo($0, in: snap, now: now) }
         recent = st.history.suffix(max(0, history)).reversed().map(DoneInfo.init)
+        late = snap.late.map(\.rawValue).sorted()
+        simulatorsAsOf = snap.simsAsOf
     }
 
     // MARK: Parts
@@ -130,7 +139,8 @@ public struct StatusReport: Codable, Equatable, Sendable {
             thermal = Resources.thermalWord(r.thermal)
             buildCores = snap.buildCores
             ownCores = snap.ownCores
-            text = r.text
+            // Says so when the CPU sample gave no answer in time (busyCores is then null)
+            text = snap.machineText
         }
     }
 
@@ -512,11 +522,16 @@ public struct SimListReport: Codable, Equatable, Sendable {
     @ExplicitNull public var maxBooted: Int?
     /// How many are booted now
     public var booted: Int
+    /// As in StatusReport: what gave no answer in time, and when the kept list of simulators was made
+    public var late: [String]
+    public var simulatorsAsOf: Date?
 
     public init(_ snap: Snapshot, now: Date = Date()) {
         simulators = snap.sims.map { StatusReport.SimInfo($0, in: snap, now: now) }
         maxBooted = snap.config.maxBootedSimulators
         booted = snap.sims.filter(\.booted).count
+        late = snap.late.map(\.rawValue).sorted()
+        simulatorsAsOf = snap.simsAsOf
     }
 }
 

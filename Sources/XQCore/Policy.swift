@@ -114,6 +114,42 @@ public enum Policy {
         return outcome
     }
 
+    /// Scripts that display stopped waiting for and that still run, by path
+    static let stragglers = OSAllocatedUnfairLock<[String: Int]>(initialState: [:])
+
+    /// For display (xq status, the menu bar, the MCP tool status): the script's answer, or nil when it gives none
+    /// within limit. JavaScript cannot be stopped from outside, so the script then goes on alone, and while it does
+    /// it is not asked again (nil at once): a script that never returns costs one thread, not one per status.
+    /// The checks that start a job (Turn.step, Lending.look) call decide(config:context:) and wait for the answer.
+    /// ask: what runs the script (Probes.policy)
+    public static func decide(config: Config, context: [String: Any], within limit: Duration?,
+                              ask: @escaping @Sendable (Config, [String: Any]) async -> Outcome = { await decide(config: $0, context: $1) }) async -> Outcome? {
+        guard let limit, let key = url(config)?.path else { return await ask(config, context) }
+        if stragglers.withLock({ $0[key, default: 0] > 0 }) { return nil }
+        // Only handed to the script's task, and not used here again
+        nonisolated(unsafe) let context = context
+        // Both are read and written under the lock of stragglers
+        final class Run: @unchecked Sendable {
+            var ended = false
+            var left = false
+        }
+        let run = Run()
+        let answer = await TimeLimit.leaving(limit) { await ask(config, context) } ended: {
+            stragglers.withLock { s in
+                run.ended = true
+                if run.left { s[key, default: 1] -= 1 }
+            }
+        }
+        if answer == nil {
+            stragglers.withLock { s in
+                guard !run.ended else { return }
+                run.left = true
+                s[key, default: 0] += 1
+            }
+        }
+        return answer
+    }
+
     /// The last failure. Policies run every few seconds, so a failure is logged as an error only when it changes
     private static let lastFailure = OSAllocatedUnfairLock<String?>(initialState: nil)
 

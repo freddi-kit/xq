@@ -163,7 +163,9 @@ final class MenuModel {
             var s = await Snapshot.take(sims: withSims, previousSims: previous, light: !full)
             // Shut down unused simulators (idleShutdownMinutes in the config; xq boots them again when borrowed)
             var stopped = 0
-            if withSims {
+            // Only on a list and a process table made just now: when simctl or ps gave no answer in time (the kept
+            // list is shown), nothing is shut down until a later refresh gets real answers
+            if withSims, s.simsNote == nil, !s.late.contains(.processes) {
                 stopped = await Sims.shutdownIdle(sims: s.sims, procs: s.procs).count
                 if stopped > 0 { s = await Snapshot.take(sims: true, light: !full) }
             }
@@ -181,6 +183,11 @@ final class MenuModel {
             await MainActor.run {
                 // Keep the last full answer about room while the menu is closed
                 if !full, let old = self.snap { s.policy = old.policy }
+                // Between two lists the last one is shown again: if it was the kept list, it still is
+                if !withSims, let old = self.snap {
+                    s.simsAsOf = old.simsAsOf
+                    if old.late.contains(.simulators) { s.late.insert(.simulators) }
+                }
                 self.snap = s
                 if let choices { self.policies = choices }
                 if let configs { self.configs = configs }
@@ -633,6 +640,11 @@ struct MenuContent: View {
         if !sims.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 SectionTitle("Simulators", count: sims.count, tint: Tint.sim)
+                // The kept list, when simctl gave no answer in time
+                if let note = snap.simsNote {
+                    Text(note.prefix(1).uppercased() + note.dropFirst()).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(sims, id: \.udid) { s in
                     HStack(spacing: 8) {
                         Circle().fill(s.booted ? Tint.ok : Color.secondary.opacity(0.35)).frame(width: 8, height: 8)
