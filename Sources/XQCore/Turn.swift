@@ -37,7 +37,8 @@ public enum Turn {
     public static func step(_ id: Int, sims: [Sim], take: Hold? = nil) async throws -> (result: Result, policyError: String?) {
         // CPU time actually used is measured alongside ps, before taking the lock
         async let measuring = Resources.sampled()
-        let procs = await ProcTable.current()
+        // No list from ps says nothing about what runs: wait for one rather than start a job beside an xcodebuild
+        let procs = try await ProcTable.answered()
         let machine = await measuring
         let cfg = Store.config()
         var decision: Policy.Decision?

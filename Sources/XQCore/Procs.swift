@@ -84,6 +84,9 @@ public struct ProcTable: Sendable {
     /// Read from ps on this Mac (current()): a parent missing from it may be asked of the kernel
     var live = false
 
+    /// ps gave no list (current()): the table is empty, and that says nothing about what runs
+    public var failed = false
+
     public init(_ procs: [Proc], taken: Date = Date()) {
         self.procs = procs
         self.taken = taken
@@ -106,13 +109,38 @@ public struct ProcTable: Sendable {
     /// current() for display, one ps at a time (Probes.processes)
     static let oneAtATime = OneAtATime { await ProcTable.current() }
 
-    /// Current processes (/bin/ps -axo pid=,ppid=,etime=,%cpu=,rss=,args=)
-    public static func current() async -> ProcTable {
-        let t = Date()
-        var table = parse(await Shell.run("/bin/ps", ["-axo", "pid=,ppid=,etime=,%cpu=,rss=,args="]) ?? "")
-        table.taken = t
-        table.real = true
-        return table
+    /// Current processes (/bin/ps -axo pid=,ppid=,etime=,%cpu=,rss=,args=). ps can fail on a Mac out of processes
+    /// or memory: it cannot be started, or ends without its list. A list without this process in it is no answer, so
+    /// ps is asked again (attempts in all); then the table is `failed` and empty. An empty list used to count as
+    /// "nothing runs", so a simulator in use outside xq could be shut down or lent
+    public static func current(attempts: Int = 3,
+                               ps: @escaping @Sendable () async -> String? = {
+                                   await Shell.run("/bin/ps", ["-axo", "pid=,ppid=,etime=,%cpu=,rss=,args="])
+                               }) async -> ProcTable {
+        let me = getpid()
+        let attempts = max(1, attempts)
+        for attempt in 1...attempts {
+            let t = Date()
+            var table = parse(await ps() ?? "")
+            table.taken = t
+            table.real = true
+            if table.alive(me) { return table }
+            Log.probes.notice("ps gave no list of processes (\(attempt, privacy: .public) of \(attempts, privacy: .public))")
+            guard attempt < attempts, (try? await Task.sleep(for: .milliseconds(300 * attempt))) != nil else { break }
+        }
+        var failed = ProcTable([])
+        failed.failed = true
+        return failed
+    }
+
+    /// current() until ps gives a list: for decisions (starting a job, lending a simulator), which wait rather than
+    /// act on no list. Cancellation ends the wait
+    public static func answered(retry: Duration = .seconds(2), ps: (@Sendable () async -> String?)? = nil) async throws -> ProcTable {
+        while true {
+            let table = if let ps { await current(ps: ps) } else { await current() }
+            if !table.failed { return table }
+            try await Task.sleep(for: retry)
+        }
     }
 
     static func parse(_ out: String) -> ProcTable {

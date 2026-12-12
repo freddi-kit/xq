@@ -176,7 +176,12 @@ public enum Sims {
     /// procs: a fresh process table if the caller already has one
     public static func shutdownIdle(sims: [Sim], procs given: ProcTable? = nil) async -> [Sim] {
         let procs: ProcTable
-        if let given, given.real { procs = given } else { procs = await ProcTable.current() }
+        if let given, given.real, !given.failed { procs = given } else { procs = await ProcTable.current() }
+        // Without a list of processes nothing is known to be unused: skip this round
+        if procs.failed {
+            Log.sims.notice("idle shutdown skipped: ps gave no list of processes")
+            return []
+        }
         let cfg = Store.config()
         let me = ProcessInfo.processInfo.processIdentifier
         let label = "xq (idle shutdown)"
@@ -207,6 +212,7 @@ public enum Sims {
     /// added so anyone trying to borrow it waits. by: who did it, for the log
     public static func shutdownNow(_ sim: Sim, by: String) async throws {
         let procs = await ProcTable.current()
+        if procs.failed { throw XQError.sim("\(sim.name) is not shut down: ps gave no list of processes, so who uses it is unknown") }
         let cfg = Store.config()
         let me = ProcessInfo.processInfo.processIdentifier
         let label = "xq (shutting down)"
