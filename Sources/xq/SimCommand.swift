@@ -14,9 +14,14 @@ struct SimCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "All simulators and who borrowed them.")
 
+        @Flag(help: "Write them as one JSON object (the same shape as simulators in xq status --json).")
+        var json = false
+
         func run() async throws {
             let snap = await Snapshot.take(policy: false)
+            // On stderr, so the JSON or the lines on stdout stay as they are
             notOwnList(snap)
+            if json { return output(jsonText(SimListReport(snap))) }
             for s in snap.sims { output(Format.simLine(s, in: snap)) }
         }
     }
@@ -108,6 +113,7 @@ struct SimCommand: AsyncParsableCommand {
             runner.withdraw = { _ = try? Lending.cancel(current.id, by: "Ctrl-C") }
             runner.install()
             var last = ""
+            var reminder = AdmitWaits.Reminder()
             let start = Date()
             var lease: Lease?
             while lease == nil {
@@ -130,11 +136,7 @@ struct SimCommand: AsyncParsableCommand {
                     say("#\(old) lost its place in the line for \(sim.name) (an older xq rewrote the state); waiting again as #\(w.id)")
                     last = ""
                 case .waiting, .room:
-                    let why = switch step {
-                    case .room(let b): "booting it waits for room: \(b.text)"
-                    case .waiting(let why): why
-                    default: ""
-                    }
+                    let why = step.why?.text ?? ""
                     if noWait {
                         _ = try? Lending.cancel(w.id, by: "--no-wait")
                         fail("\(sim.name) cannot be lent now: \(why)", code: 1)
@@ -144,6 +146,9 @@ struct SimCommand: AsyncParsableCommand {
                         say("#\(w.id) \(lab): waiting for \(sim.name) (place \(place.place) of \(place.of)): \(why)")
                         last = why
                     }
+                    // While booting it waits for an admit, say so again every few minutes
+                    let forAdmit = if case .room(.awaitingAgent) = step { true } else { false }
+                    if let line = reminder.look(waits: forAdmit, id: w.id, label: lab) { say(line) }
                     try? await Task.sleep(for: .seconds(2))
                 }
             }

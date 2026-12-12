@@ -294,6 +294,18 @@ import Testing
             #expect(machine["efficiencyCores"] as? Int == 2 && machine["busyEfficiencyCores"] as? Double == 2)
             #expect((machine["notes"] as? [String])?.count == 2)
             _ = try XQMCP.value(status.json)
+            // xq status --json: the same keys in machine (StatusReport), and the same lines in notes
+            let json = StatusReport(snap).machine
+            #expect(json.notes == [String](lines[1...2]).map { String($0.dropFirst(2)) })
+            #expect(json.busyCoresPeak == 9.5 && json.cpuSamples > 20 && json.cpuSeconds > 30 && json.busyEfficiencyAvg == 2)
+            let decoded = try StatusReport.decoder.decode(StatusReport.self, from: Data(try StatusReport.text(StatusReport(snap)).utf8))
+            #expect(decoded.machine == json)
+            // Not sampled (a light snapshot): null, as in ctx.machine
+            let light = StatusReport.object(StatusReport(await Snapshot.make(state: State(), config: Config(), procs: ProcTable([]),
+                                                                             sims: [], resources: Resources.current())))
+            let none = try #require(light["machine"] as? [String: Any])
+            #expect(none["busyCoresAvg"] is NSNull && none["busyCoresPeak"] is NSNull && none["cpuSamples"] as? Int == 0)
+            #expect(none["notes"] as? [String] == [] && none["cpuNearFull"] as? Bool == false)
         }
     }
 

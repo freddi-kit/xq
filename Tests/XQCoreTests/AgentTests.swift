@@ -254,7 +254,7 @@ import Testing
 
     @Test func listsEveryToolWithAnObjectSchema() {
         let names = XQMCP.tools.map(\.name)
-        #expect(names == ["status", "take", "give", "guide", "explain", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
+        #expect(names == ["status", "take", "give", "guide", "explain", "wait_for_admit", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
                           "sim_give", "sim_limit", "policy_list", "policy_use", "config_list", "config_use"])
         for t in XQMCP.tools {
             #expect(t.inputSchema.objectValue?["type"] == "object", "\(t.name)")
@@ -262,7 +262,7 @@ import Testing
             #expect(!(t.description ?? "").contains("\u{2026}"))
         }
         // sim_take waits like take, with the same argument
-        for name in ["take", "sim_take"] {
+        for name in ["take", "sim_take", "wait_for_admit"] {
             let props = XQMCP.tools.first { $0.name == name }?.inputSchema.objectValue?["properties"]?.objectValue
             #expect(props?["wait"]?.objectValue?["type"] == "integer", "\(name)")
         }
@@ -552,13 +552,16 @@ import Testing
         try send(input, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
         let tools = ((try await answer(2, in: lines))["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
         #expect(tools.compactMap { $0["name"] as? String } == XQMCP.tools.map(\.name))
+        let declared = (tools.first { $0["name"] as? String == "status" }?["outputSchema"] as? [String: Any])?["required"] as? [String]
+        #expect(declared?.contains("counts") == true, "status declares its output schema")
 
         try send(input, ["jsonrpc": "2.0", "id": 3, "method": "tools/call",
                          "params": ["name": "status", "arguments": ["simulators": false]] as [String: Any]])
         let status = try #require((try await answer(3, in: lines))["result"] as? [String: Any])
         #expect(status["isError"] as? Bool != true)
         let structured = try #require(status["structuredContent"] as? [String: Any])
-        #expect(structured["policy"] as? String == "cores")
+        #expect(structured["policy"] as? String == "cores" && structured["schema"] as? Int == StatusReport.schemaVersion)
+        #expect(structured["simulators"] == nil && structured["restartNeeded"] as? Bool == false)
         #expect((structured["waiting"] as? [Any])?.isEmpty == true && (structured["running"] as? [Any])?.isEmpty == true)
         #expect(((status["content"] as? [[String: Any]])?.first?["text"] as? String)?.hasPrefix("xq \(XQVersion.current) (MCP server)\nMachine:") == true)
 

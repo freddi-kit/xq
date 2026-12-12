@@ -123,6 +123,50 @@ typealias StatusProbes = XQCore.Probes
         #expect(kill(pid, 0) == -1 && errno == ESRCH, "sleep \(pid) still runs")
     }
 
+    /// A ps that hangs is not started again by every status that runs out of time: they wait for the one running,
+    /// give up at their own limit without waiting for it, and the next run starts only after it ends
+    @Test func oneRunAtATime() async throws {
+        actor Gate {
+            var starts = 0
+            var open = false
+            func start() { starts += 1 }
+            func release() { open = true }
+        }
+        let gate = Gate()
+        let once = OneAtATime<Int> {
+            await gate.start()
+            while await !gate.open { try? await Task.sleep(for: .milliseconds(10)) }
+            return await gate.starts
+        }
+        // Five asks that run out of time while the first run hangs: one run, and each gives up at its limit
+        let clock = ContinuousClock()
+        let took = await clock.measure {
+            await withTaskGroup(of: Int?.self) { group in
+                for _ in 0..<5 { group.addTask { await TimeLimit.run(.milliseconds(200)) { await once.value(cancelled: -1) } } }
+                for await r in group { #expect(r == nil) }
+            }
+        }
+        #expect(await gate.starts == 1)
+        #expect(took < .seconds(1), "a cancelled ask waited for the run: \(took)")
+        #expect(once.running)
+
+        // One that joins the hanging run gets its answer when it ends; the next ask starts a new run
+        async let joined = once.value(cancelled: -1)
+        try await Task.sleep(for: .milliseconds(100))
+        await gate.release()
+        #expect(await joined == 1)
+        #expect(await once.value(cancelled: -1) == 2)
+        #expect(!once.running)
+
+        // Cancelled before it asks: no run, the cancelled value
+        let early = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await once.value(cancelled: -1)
+        }
+        #expect(await early.value == -1)
+        #expect(await gate.starts == 2)
+    }
+
     #if DEBUG
     /// XQ_FAKE_STUCK and XQ_FAKE_LIMIT, for demos and the command-line tests
     @Test func fakeStuckProbes() async {
@@ -418,6 +462,19 @@ typealias StatusProbes = XQCore.Probes
         #expect(status.out.contains("  room for one more: unknown (ps took too long)\n"), "\(status.out)")
         #expect(status.out.contains("\nSimulators (as of ") && status.out.contains(", simctl took too long):\n  iPad Pro 11-inch (M5)"),
                 "\(status.out)")
+
+        // --json: the same, as keys (stdout stays one JSON object)
+        let json = try await cli.run(["status", "--json"], env: stuck)
+        #expect(json.status == 0, "\(json.err)")
+        let report = try StatusReport.decoder.decode(StatusReport.self, from: Data(json.out.utf8))
+        #expect(report.late == ["cpu", "processes", "simulators"] && report.simulatorsAsOf != nil && report.schema == 1)
+        #expect(report.machine.text.hasPrefix("CPU unknown (took too long), ") && report.machine.busyCores == nil)
+        #expect(report.room.fits == false && report.room.text == "room for one more: unknown (ps took too long)")
+        #expect(report.simulators?.isEmpty == false, "the kept list")
+        let listJSON = try await cli.run(["sim", "list", "--json"], env: stuck)
+        #expect(listJSON.status == 0 && listJSON.err.contains("[xq] simulators: as of "), "\(listJSON.err)")
+        let sims = try StatusReport.decoder.decode(SimListReport.self, from: Data(listJSON.out.utf8))
+        #expect(sims.late.contains("processes") && sims.late.contains("simulators") && sims.simulatorsAsOf != nil && !sims.simulators.isEmpty)
 
         let list = try await cli.run(["sim", "list"], env: stuck)
         #expect(list.status == 0)

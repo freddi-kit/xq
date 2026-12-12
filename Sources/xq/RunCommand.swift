@@ -352,6 +352,7 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
     var last = ""
     var lastScan = Date.distantPast
     var policyError = ""
+    var reminder = AdmitWaits.Reminder()
     let mine = Set(ProcTable.kernelAncestors(of: getpid()))
     while true {
         // A waiter that is not at the head cannot start before the ones ahead of it, so it only reads the state and
@@ -370,6 +371,7 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
                 Log.queue.info("#\(id, privacy: .public) waiting: \(text, privacy: .public)")
                 last = text
             }
+            _ = reminder.look(waits: false, id: id, label: lab)
             try? await Task.sleep(for: .seconds(3))
             continue
         }
@@ -391,6 +393,9 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
             Log.queue.info("#\(id, privacy: .public) waiting: \(b.text, privacy: .public)")
             last = b.text
         }
+        // While it waits for an admit, say so again every few minutes
+        let forAdmit = if case .awaitingAgent = b { true } else { false }
+        if let line = reminder.look(waits: forAdmit, id: id, label: lab) { say(line) }
         try? await Task.sleep(for: .seconds(2))
     }
 }
