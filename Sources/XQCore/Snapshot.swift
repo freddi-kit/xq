@@ -60,7 +60,7 @@ public struct Snapshot: Sendable {
         took.append("ps \(table.ms) ms")
         // Without a process table nothing is known to be dead: tidy then only ends what ran out of time
         let procs = table.value ?? ProcTable([])
-        if table.value == nil { late.insert(.processes) }
+        if table.value == nil || table.value?.failed == true { late.insert(.processes) }
         var machine = Resources.current()
         if let cpu = await measuring {
             took.append("CPU sample \(cpu.ms) ms")
