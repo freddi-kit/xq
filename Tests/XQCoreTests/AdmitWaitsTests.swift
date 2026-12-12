@@ -273,12 +273,15 @@ import Testing
         let r = AdmitWaits.look(p, scope: me, lineage: Self.tree, cursor: cursor, deadlinePassed: false)
         #expect(r.reason == .changed)
         #expect(r.changes.map(\.text) == ["iPhone 17e AAAA1111 was given back, now shut down"])
-        // Nothing of the caller's waits for an admit: a job ending is nothing to answer
+        // #2 is held: it stopped waiting for an admit, which is answered
         s.decide(2, .init(kind: .hold, reason: "later", by: "test"))
         s.history = ended.history
         let held = AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree, cursor: cursor, deadlinePassed: false)
-        #expect(held.reason == nil)
+        #expect(held.reason == .changed)
         #expect(held.changes.map(\.text).contains("#2 no longer waits for an admit: held (test): later"))
+        // After that, with nothing of the caller's waiting for an admit, a job ending is nothing to answer
+        #expect(AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree, cursor: AdmitWaits.Cursor(time: before),
+                                deadlinePassed: false).reason == nil)
         // Released, it waits for an admit again: new again
         s.decide(2, nil)
         let back = AdmitWaits.look(picture(s, now: now), scope: me, lineage: Self.tree,
@@ -421,6 +424,16 @@ import Testing
             #expect(changed.structuredContent?.objectValue?["reason"] == "changed", "\(text(changed))")
             #expect(text(changed).contains("Changed: #1 Widgets tests (Widgets) ended: succeeded"))
             #expect(text(changed).contains("Waiting for an admit (1): #2"))
+            // #3 ends and #2 starts: nothing waits any more, which is answered at once
+            let after = try #require(changed.structuredContent?.objectValue?["cursor"]?.stringValue)
+            try Store.update { s in
+                Scheduler.finish(3, status: 0, in: &s)
+                Scheduler.start(2, in: &s, sims: [])
+            }
+            let stopped = await XQMCP.call("wait_for_admit", ["wait": 30, "cursor": .string(after), "all": true])
+            #expect(stopped.structuredContent?.objectValue?["reason"] == "changed", "\(text(stopped))")
+            #expect(text(stopped).hasPrefix("Something stopped waiting for an admit.\nWaiting for an admit (0): none\n"))
+            #expect(text(stopped).contains("#2 no longer waits for an admit: running"))
 
             // Under another policy, it answers at once
             try Data(#"{"watch": ["no-such-process"]}"#.utf8).write(to: home.appendingPathComponent("config.json"))
@@ -430,24 +443,72 @@ import Testing
         }
     }
 
-    /// An item that stopped waiting for an admit earlier in the same call is still told when the call answers
-    @Test func whatStoppedWaitingDuringTheCallIsTold() {
+    /// What the cursor saw waiting for an admit stops waiting, and nothing is left waiting: answered at once, as a
+    /// change, with what became of each. With the cursor of that answer, nothing is answered until the deadline
+    @Test func whatStopsWaitingIsAnswered() {
         let now = Date()
         var s = queue(now: now)
-        _ = s.decide(2, .init(kind: .admit, reason: nil, by: "xq admit"))
+        s.jobs.removeLast()
+        var w = SimWait(id: 4, udid: Self.iPhone.udid, name: "iPhone 17e", label: "Sketchbook screenshots", waiter: 110,
+                        owner: nil, minutes: 60, since: now.addingTimeInterval(-50))
+        w.agentWaitSince = now.addingTimeInterval(-40)
+        s.simWaits = [w]
+        let before = AdmitWaits.look(picture(s, simSteps: [4: .room(.awaitingAgent(4, nil))], now: now), scope: me,
+                                     lineage: Self.tree, cursor: AdmitWaits.Cursor(state: s, time: now, seen: []), deadlinePassed: false)
+        #expect(before.reason == .waits && before.cursor.seen == [2, 4])
+        // #1 ends, #2 starts within the slots, and #4's boot goes ahead: its loan begins
+        Scheduler.finish(1, status: 0, in: &s)
+        Scheduler.start(2, in: &s, sims: [], now: now)
+        s.simWaits = []
+        s.leases = [Lease(udid: Self.iPhone.udid, name: "iPhone 17e", label: "Sketchbook screenshots", id: 4)]
         let p = picture(s, now: now)
-        var a = AdmitWaits.look(p, scope: me, lineage: Self.tree, cursor: AdmitWaits.Cursor(state: s, time: now, seen: []),
-                                deadlinePassed: true)
-        AdmitWaits.report([2, 7], in: &a, picture: p)
-        #expect(a.changes.map(\.text) == ["#2 no longer waits for an admit: admitted (xq admit)",
-                                          "#7 no longer waits for an admit: it is gone"])
-        // Told once, and not when it waits again
-        AdmitWaits.report([2], in: &a, picture: p)
-        #expect(a.changes.count == 2)
-        a.cursor.seen = [9]
-        a.changes = []
-        AdmitWaits.report([9], in: &a, picture: p)
-        #expect(a.changes.isEmpty)
+        let a = AdmitWaits.look(p, scope: me, lineage: Self.tree, cursor: before.cursor, deadlinePassed: false)
+        #expect(a.reason == .changed && a.waits.isEmpty)
+        #expect(a.lines.first == "Something stopped waiting for an admit.")
+        #expect(a.lines.contains("Waiting for an admit (yours, 0): none"))
+        #expect(a.changes.map(\.text) == ["#1 Widgets tests (Widgets) ended: succeeded after 3 min",
+                                          "#2 no longer waits for an admit: running",
+                                          "#4 no longer waits for an admit: iPhone 17e is lent to it"])
+        #expect(a.json["reason"] as? String == "changed")
+        // The next call, with that answer's cursor, does not answer at once
+        let again = AdmitWaits.look(p, scope: me, lineage: Self.tree, cursor: a.cursor, deadlinePassed: false)
+        #expect(again.reason == nil && again.changes.isEmpty)
+        #expect(AdmitWaits.look(p, scope: me, lineage: Self.tree, cursor: a.cursor, deadlinePassed: true).reason == .deadline)
+    }
+
+    /// ps that never answers (a very busy Mac): the call still ends near its deadline, says that it does not know,
+    /// and hands back the cursor it was given
+    @Test func aStuckPsDoesNotOverrunTheDeadline() async throws {
+        let home = try scratch(#"{"watch": ["no-such-process"], "policy": "agent", "slots": 1}"#)
+        defer { try? FileManager.default.removeItem(at: home) }
+        var stuck = AdmitWaits.Facts()
+        stuck.processes = {
+            try? await Task.sleep(for: .seconds(86_400))
+            return ProcTable([])
+        }
+        try await Store.$home.withValue(home) {
+            try Store.update { s in
+                s.jobs = [Job(id: 1, label: "Widgets tests", cwd: "/Users/u/Widgets", argv: ["sleep", "30"], wrapperPid: getpid(), sims: []),
+                          Job(id: 2, label: "MyApp sample build", cwd: "/Users/u/MyApp", argv: ["sleep", "30"], wrapperPid: getpid(), sims: [])]
+                s.nextId = 3
+                Scheduler.start(1, in: &s, sims: [])
+            }
+            let given = AdmitWaits.Cursor(time: Date(), seen: [2], lastDone: 0, returned: (Date(timeIntervalSince1970: 0), []))
+            let start = ContinuousClock.now
+            let a = await AdmitWaits.Facts.$current.withValue(stuck) {
+                await AdmitWaits.wait(scope: .everyone, cursor: given, until: Date().addingTimeInterval(1))
+            }
+            #expect(ContinuousClock.now - start < .seconds(10), "not past the deadline by more than the grace")
+            #expect(a.reason == .deadline && a.late && a.waits.isEmpty && a.changes.isEmpty)
+            #expect(a.cursor == given, "nothing was learned: the next call starts where this one did")
+            #expect(a.lines == ["Nothing changed before the deadline.",
+                                "Not known what waits for an admit: ps or simctl gave no answer before the deadline."])
+            #expect(a.json["late"] as? Bool == true)
+            // The MCP tool says the same, and still gives the cursor
+            let tool = await AdmitWaits.Facts.$current.withValue(stuck) { await XQMCP.call("wait_for_admit", ["wait": 1]) }
+            #expect(tool.structuredContent?.objectValue?["late"] == true, "\(text(tool))")
+            #expect(text(tool).contains("Not known what waits for an admit"))
+        }
     }
 
     @Test func theCallLooksAgainOnlyWhenTheQueueChanged() {

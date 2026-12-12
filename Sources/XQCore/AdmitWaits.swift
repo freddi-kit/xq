@@ -334,6 +334,9 @@ public enum AdmitWaits {
         /// What to pass to the next call
         public var cursor: Cursor
         public var taken: Date
+        /// ps or simctl gave no answer before the deadline: what waits for an admit is not known (waits, unknown,
+        /// others and changes are empty, and the cursor is the one the call was given)
+        public var late = false
 
         /// Lines for people and agents (without how to call again: each entry says that its own way)
         public var lines: [String] {
@@ -341,12 +344,18 @@ public enum AdmitWaits {
             let whose = all ? "" : "yours, "
             switch reason {
             case .waits?: out.append("Something new waits for an admit.")
-            case .changed?: out.append("Something ended while something waits for an admit.")
+            case .changed?:
+                out.append(changes.contains { $0.kind == "noLonger" } ? "Something stopped waiting for an admit."
+                           : "Something ended while something waits for an admit.")
             case .deadline?: out.append("Nothing changed before the deadline.")
             case .policy?:
                 out.append("The policy is \(policy), not agent: nothing waits for an admit under it (the policy decides when jobs start).")
                 return out
             case nil: break
+            }
+            if late {
+                out.append("Not known what waits for an admit: ps or simctl gave no answer before the deadline.")
+                return out
             }
             out.append("Waiting for an admit (\(whose)\(waits.count)): "
                        + (waits.isEmpty ? "none" : waits.map { $0.text(now: taken) }.joined(separator: ", ")))
@@ -376,12 +385,14 @@ public enum AdmitWaits {
                     return o
                 },
                 "cursor": cursor.text,
+                "late": late,
             ]
         }
     }
 
     /// One look at a picture for a caller (pure, for the tests). Returns with a reason when, since the cursor,
-    /// something in scope started waiting for an admit (a number not in cursor.seen), or, while something in scope
+    /// something in scope started waiting for an admit (a number not in cursor.seen), something in cursor.seen no
+    /// longer waits for one (it started, was admitted or held, left, or its loan began), or, while something in scope
     /// waits for an admit, a job or turn that ran ended or a simulator was given back; with .deadline when
     /// deadlinePassed; without a reason otherwise. Never because of room on the Mac
     public static func look(_ p: Picture, scope: Scope, lineage: Lineage, cursor: Cursor, deadlinePassed: Bool) -> Answer {
@@ -437,8 +448,9 @@ public enum AdmitWaits {
             changes.append(Change(kind: "noLonger", id: id, text: "#\(id) no longer waits for an admit: " + after(id, in: p)))
         }
         let ended = changes.contains { $0.kind != "noLonger" }
+        let stopped = changes.contains { $0.kind == "noLonger" }
         let reason: Reason? = !now.subtracting(cursor.seen).isEmpty ? .waits
-            : (!now.isEmpty && ended) ? .changed
+            : (stopped || (!now.isEmpty && ended)) ? .changed
             : deadlinePassed ? .deadline : nil
         return Answer(reason: reason, policy: policy, all: all, waits: waits, unknown: unknown, others: others,
                       changes: changes, cursor: Cursor(state: st, time: p.taken, seen: now), taken: p.taken)
@@ -462,26 +474,20 @@ public enum AdmitWaits {
         return "it is gone"
     }
 
-    /// Adds to an answer the numbers that stopped waiting for an admit during the call (gone), unless they wait
-    /// again or are told already
-    static func report(_ gone: Set<Int>, in a: inout Answer, picture p: Picture) {
-        let told = Set(a.changes.filter { $0.kind == "noLonger" }.compactMap(\.id))
-        for id in gone.subtracting(a.cursor.seen).subtracting(told).sorted() {
-            a.changes.append(Change(kind: "noLonger", id: id, text: "#\(id) no longer waits for an admit: " + after(id, in: p)))
-        }
-    }
-
     // MARK: The call
 
     /// Reads the queue with fresh facts: the head's blocker and each simulator wait's step. ps runs only when
-    /// something waits, and simctl only when someone waits for a simulator
-    public static func picture(state st: State, config cfg: Config) async -> Picture {
+    /// something waits, and simctl only when someone waits for a simulator.
+    /// within: a time limit for ps and simctl (nil: none); nil when they gave no answer within it
+    public static func picture(state st: State, config cfg: Config, within limit: Duration? = nil) async -> Picture? {
         let now = Date()
         guard Policy.byAgent(cfg), !st.waiting.isEmpty || !st.simWaits.isEmpty else {
             return Picture(state: st, config: cfg, headBlocker: nil, simSteps: [:], sims: [], taken: now)
         }
-        let procs = await ProcTable.current()
-        let sims = st.simWaits.isEmpty ? [] : await Sims.list()
+        let facts = Facts.current
+        let listSims = !st.simWaits.isEmpty
+        guard let (procs, sims) = await within(limit, { (await facts.processes(), listSims ? await facts.simulators() : []) })
+        else { return nil }
         let head = st.waiting.first.flatMap {
             Scheduler.blocker(for: $0.id, state: st, procs: procs, config: cfg, resources: { Resources.current() }, now: now)
         }
@@ -493,6 +499,29 @@ public enum AdmitWaits {
             }
         }
         return Picture(state: st, config: cfg, headBlocker: head, simSteps: steps, sims: sims, taken: now)
+    }
+
+    /// Where a look gets the processes and the simulators. Tests make them stuck
+    struct Facts: Sendable {
+        var processes: @Sendable () async -> ProcTable = { await ProcTable.current() }
+        var simulators: @Sendable () async -> [Sim] = { await Sims.list() }
+        @TaskLocal static var current = Facts()
+    }
+
+    /// body's result, or nil when it gives none within limit (nil: no limit). Then body's task is cancelled, which
+    /// ends the command it runs (swift-subprocess tears it down)
+    static func within<T: Sendable>(_ limit: Duration?, _ body: @escaping @Sendable () async -> T) async -> T? {
+        guard let limit else { return await body() }
+        return await withTaskGroup(of: T?.self) { group in
+            group.addTask { await body() }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     /// The parts of the state that bear on admits: what a running job measures every few seconds (its usage) is left
@@ -516,7 +545,6 @@ public enum AdmitWaits {
         // Without a cursor: from the first read, with nothing seen
         var cursor = given
         var cache: (key: State, config: Config, picture: Picture, at: Date)?
-        var gone: Set<Int> = []
         while true {
             let st = Store.readState()
             let cfg = Store.config()
@@ -527,21 +555,24 @@ public enum AdmitWaits {
                 p.state = st
                 p.taken = Date()
             } else {
-                p = await picture(state: st, config: cfg)
+                // On a very busy Mac ps can take minutes: a look never runs past the deadline (by more than a
+                // second or two). If it would, the call ends there, saying that it does not know
+                let left = deadline.map { Duration.milliseconds(max(1_000, Int($0.timeIntervalSinceNow * 1_000))) }
+                guard let fresh = await picture(state: st, config: cfg, within: left) else {
+                    Log.queue.notice("wait for an admit: ps or simctl gave no answer before the deadline")
+                    var a = Answer(reason: .deadline, policy: Policy.name(cfg), all: scope.anchor == nil, waits: [], unknown: [],
+                                   others: [], changes: [], cursor: cursor ?? Cursor(state: st, time: Date(), seen: []), taken: Date())
+                    a.late = true
+                    return a
+                }
+                p = fresh
                 cache = (k, cfg, p, p.taken)
             }
             let passed = Task.isCancelled || deadline.map { Date() >= $0 } ?? false
             let from = cursor ?? Cursor(state: st, time: p.taken, seen: [])
-            var a = look(p, scope: scope, lineage: lineage, cursor: from, deadlinePassed: passed)
-            if a.reason != nil {
-                report(gone, in: &a, picture: p)
-                return a
-            }
-            // Something that stops waiting for an admit and waits again later is new again; that it stopped is
-            // still told when the call answers
-            gone.formUnion(from.seen.subtracting(a.cursor.seen))
+            let a = look(p, scope: scope, lineage: lineage, cursor: from, deadlinePassed: passed)
+            if a.reason != nil { return a }
             cursor = from
-            cursor?.seen.formIntersection(a.cursor.seen)
             try? await Task.sleep(for: every)
         }
     }

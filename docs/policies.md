@@ -168,9 +168,12 @@ changed:
   `#31 MyApp sample build: still waits for an admit (for 6 min): xq admit 31, or the MCP tool admit`.
 - **One blocking call** tells an agent when to look: the MCP tool `wait_for_admit` (with `wait` up to 600 seconds),
   or `xq wait --admit` for a harness that wakes an agent when a background command exits, and for people. It returns
-  when something of the caller's starts waiting for an admit, or when, while something of the caller's waits for one,
-  a job or turn that ran ends or a simulator is given back (or shut down by xq), or at the deadline. It never returns
-  because the Mac has room. Its answer lists what waits for an admit (number, label, kind, how long), what else of
+  when something of the caller's starts waiting for an admit, when something of the caller's that the cursor saw
+  waiting for one no longer waits (it started, was admitted or held, left, or its loan began), when, while something
+  of the caller's waits for one, a job or turn that ran ends or a simulator is given back (or shut down by xq), or at
+  the deadline. If ps or simctl gives no answer before the deadline (a very busy Mac), it returns then, saying that
+  it does not know what waits (`late: true`), with the cursor it was given. It never returns because the Mac has
+  room. Its answer lists what waits for an admit (number, label, kind, how long), what else of
   the caller's waits and why, what changed, and a cursor.
 
 The agent then reads `explain` and `status` for the figures, and admits, holds, or leaves it, and calls the wait again

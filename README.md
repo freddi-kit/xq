@@ -342,8 +342,8 @@ With the built-in **`agent` policy**, every job beyond `slots` waits until the a
 admits it. That agent may be the one that started the job, so an agent should run `xq run` in the background, not
 in a call that blocks it, to be able to check `status` and `admit` it (`xq guide` says so). xq does not decide when
 to admit; it tells the agent what waits for an admit and what changed. The agent calls `wait_for_admit` (or runs
-`xq wait --admit`), which returns when something of the agent's starts waiting for an admit, or when a job ends or a
-simulator is given back while it does; the agent reads `explain` and `status`, then admits, holds, or waits again
+`xq wait --admit`), which returns when something of the agent's starts or stops waiting for an admit, or when a job
+ends or a simulator is given back while something waits; the agent reads `explain` and `status`, then admits, holds, or waits again
 with the cursor from the answer. `xq status`, the MCP tool `status` and the menu bar (**Needs an admit**) show what
 waits for an admit too. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
 [Knowing what waits for an admit](docs/policies.md#knowing-what-waits-for-an-admit) and

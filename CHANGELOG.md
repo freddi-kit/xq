@@ -10,8 +10,10 @@ All notable changes to this project are listed here. The format follows
   waits for an admit and what changed, and the agent (or the person) decides.
   - The MCP tool `wait_for_admit` (`wait` up to 600 seconds, `cursor`, `all`) and `xq wait --admit` (`--cursor`,
     `--follow`, `--owner`, `--all`, `--timeout`) block until something of the caller's starts waiting for an admit (a
-    job or turn at the head of the queue, or the boot of a simulator for a loan), or until, while something of the
-    caller's waits for one, a job or turn ends or a simulator is given back, or until the deadline. The answer lists
+    job or turn at the head of the queue, or the boot of a simulator for a loan), until something of the caller's
+    stops waiting for one, until, while something of the caller's waits for one, a job or turn ends or a simulator is
+    given back, or until the deadline (kept on a busy Mac: when ps or simctl gives no answer in time, it returns then
+    with `late`). The answer lists
     what waits for an admit, what else of the caller's waits and why, what changed, and a cursor for the next call,
     so the same picture is not answered twice. The caller's items are those started under its agent's process (the
     first process above it that is not a shell); one whose shell has exited is listed as `owner unknown`.

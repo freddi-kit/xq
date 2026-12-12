@@ -7,8 +7,10 @@ import MCP
 extension XQMCP {
     static let waitForAdmitTool = Tool(name: "wait_for_admit", description: """
         Under the agent policy: wait until something of yours waits for an admit (a job or turn at the head of the \
-        queue, or the boot of a simulator for a loan), or until, while something of yours waits for one, a running \
-        job or turn ends or a simulator is given back, or until `wait` seconds pass. The answer lists what waits for \
+        queue, or the boot of a simulator for a loan), until something of yours that the cursor saw waiting for one \
+        no longer does (it started, was admitted or held, left, or its loan began), until, while something of yours \
+        waits for one, a running job or turn ends or a simulator is given back, or until `wait` seconds pass (if ps \
+        or simctl gives no answer by then, the answer says so with late: true). The answer lists what waits for \
         an admit (number, label, kind, how long), what else of yours waits and why, and what changed, plus a cursor. \
         xq does not judge whether to admit: read explain (job: <number>) and status for the figures, then admit, \
         hold, or leave it and call wait_for_admit again with the cursor, so the same picture is not answered again. \

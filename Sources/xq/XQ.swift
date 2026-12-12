@@ -64,8 +64,9 @@ struct WaitCommand: AsyncParsableCommand {
             end. Without one, simulators lent with xq sim take do not count: their loans can last an hour.
 
             With --admit (under the agent policy): waits until something of yours waits for an admit (a job or turn \
-            at the head of the queue, or the boot of a simulator for a loan), or until, while something of yours \
-            waits for one, a running job or turn ends or a simulator is given back. Then it prints one line per item \
+            at the head of the queue, or the boot of a simulator for a loan), until something of yours that the \
+            cursor saw waiting for one no longer does, or until, while something of yours waits for one, a running \
+            job or turn ends or a simulator is given back. Then it prints one line per item \
             that waits for an admit and per change, says on standard error how to wait for the next change (with \
             --cursor), and exits 0. Without --cursor, it returns at once if something already waits. Yours are the \
             items started under the first process above this one that is not a shell: the agent, for a command an \
