@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-13
+
 ### Fixed
 - **xq no longer writes over a state file it cannot read.** A state file with a value this xq does not know (one
   that a newer xq wrote, read by an older `xq mcp` or `xq run` still running) was taken as an empty state, and the
