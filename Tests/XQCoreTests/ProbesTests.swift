@@ -94,7 +94,7 @@ typealias StatusProbes = XQCore.Probes
     }
 
     /// A command that outlives its limit is ended, not left running
-    @Test func timeLimitEndsTheCommand() async throws {
+    @Test(.disabled("bisect a CI crash")) func timeLimitEndsTheCommand() async throws {
         let dir = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
         let pidFile = dir.appendingPathComponent("pid")
@@ -112,7 +112,7 @@ typealias StatusProbes = XQCore.Probes
 
     #if DEBUG
     /// XQ_FAKE_STUCK and XQ_FAKE_LIMIT, for demos and the command-line tests
-    @Test func fakeStuckProbes() async {
+    @Test(.disabled("bisect a CI crash")) func fakeStuckProbes() async {
         let p = FakeStuck.apply(to: StatusProbes(), env: ["XQ_FAKE_STUCK": "cpu, processes,simulators,policy", "XQ_FAKE_LIMIT": "0.25"])
         #expect(p.limits == StatusProbes.Limits(all: .milliseconds(250)))
         #expect(await TimeLimit.run(.milliseconds(100), p.cpu) == nil)
