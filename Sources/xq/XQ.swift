@@ -61,7 +61,8 @@ struct WaitCommand: AsyncParsableCommand {
         abstract: "Wait until no job runs or waits, including xcodebuild running outside xq, or until one number is done.",
         discussion: """
             With a number, waits for that job or turn to end, or for that simulator's wait and loan (xq sim take) to \
-            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour.
+            end. Without one, simulators lent with xq sim take do not count: their loans can last an hour. Neither \
+            do waits to borrow one, which xq status counts under Waiting.
             """)
 
     @Argument(help: "Wait only for this number (a job, a turn, or a simulator loan).")
@@ -117,7 +118,8 @@ struct WaitCommand: AsyncParsableCommand {
                     ?? st.leases.first { $0.id == job }.map { "\($0.holder) (has \($0.name))" }
             } else if !snap.idle {
                 var parts = snap.state.running.map { "#\($0.id) \($0.label)" }
-                if !snap.state.waiting.isEmpty { parts.append("\(snap.state.waiting.count) waiting") }
+                // Only the jobs: a wait to borrow a simulator is not waited for here (Snapshot.idle)
+                if let jobs = Format.plural(snap.counts.waitingJobs, "job") { parts.append("\(jobs) waiting") }
                 parts += ProcTable.collapsed(snap.foreign).map { "\($0.displayName) pid \($0.pid) outside xq" }
                 busy = parts.joined(separator: ", ")
             } else {

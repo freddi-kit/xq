@@ -151,8 +151,8 @@ and says why (see
 | `xq take [--label L] [--sim <simulator>] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Wait for a turn and hold it, and the simulators (`--sim all` for every one, none booted), without a command. Prints the job number (see [below](#working-in-xcode)). `--no-wait` fails at once if the turn cannot start now |
 | `xq give [N] [--force]` | Give back your own turn taken with `xq take` (default: the one held by this shell). `--force` for someone else's |
 | `xq guide` | How an agent (or you) should work through xq, in Markdown; the MCP tool `guide` returns the same |
-| `xq status` (`st`) | Running and waiting jobs, the machine, simulators, recent jobs |
-| `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
+| `xq status` (`st`) | The machine, running jobs, everything that waits (jobs, then waits to borrow a simulator: `Waiting: 2 (1 job, 1 simulator)`), simulators, recent jobs. A job that uses a simulator loan shows it on its line (`iPhone 17e (uses loan #10)`), so the two count as one (see [What runs and what waits](docs/how-it-works.md#what-runs-and-what-waits-one-count)) |
+| `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans, and waits to borrow a simulator, do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
 | `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please). A turn is taken back without a signal |
 | `xq front N` | Move a waiting job to the front of the queue |
 | `xq admit N [--reason R]` | Let a waiting job start without the room check (see [Admit and hold](docs/policies.md#admit-and-hold)) |
@@ -259,7 +259,8 @@ xcrun simctl ui "$udid" appearance dark
 ```
 
 The `xq run` says
-`note simHeld: iPhone 17e is already yours (lent to #10 MyApp UI tests), so the job uses it as it is`. A job the
+`note simHeld: iPhone 17e is already yours (lent to #10 MyApp UI tests), so the job uses it as it is`. `xq status`
+and the menu bar show the loan with the job (`iPhone 17e (uses loan #10)`) and count the two as one test run. A job the
 script queues does not wait behind someone else's job that waits for the script's simulator, as long as it does not
 use that simulator itself.
 
@@ -319,7 +320,7 @@ The agent then has these tools:
 
 | Tool | What it does |
 |---|---|
-| `status` | The same as `xq status`, as text and as JSON: the machine, running and waiting jobs and why the first one waits, programs outside xq, simulators, recent jobs |
+| `status` | The same as `xq status`, as text and as JSON: the machine, running and waiting jobs and why the first one waits, waits to borrow a simulator (`simulatorWaits`), how many run and wait (`counts`), programs outside xq, simulators, recent jobs |
 | `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, and the full `ctx` |
 | `history` | Finished jobs |
 | `admit`, `hold`, `release` | Let a job past the room check, keep it waiting with a reason, or undo either |

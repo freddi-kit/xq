@@ -71,8 +71,11 @@ public enum XQMCP {
         Tool(name: "status", description: """
             What xq is doing now, the same as `xq status`: the machine (CPU, memory, pressure, heat), the slots and \
             whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
-            admit or hold, programs such as xcodebuild running outside xq, simulators and who has them, and recent \
-            jobs. Read this first.
+            admit or hold, the waits to borrow a simulator and why each waits (`simulatorWaits`), programs such as \
+            xcodebuild running outside xq, simulators and who has them, and recent jobs. `counts` has how many run \
+            and wait: `waiting` is jobs plus simulator waits. A job that uses a simulator loan (`xq sim take`, \
+            sim_take) lists it in its `loans`, and the loan names the job in `usedBy`: the two are one piece of \
+            work, counted once, so `counts.running` is the number of builds and tests under way. Read this first.
             """,
              inputSchema: schema([
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
@@ -333,14 +336,18 @@ public enum XQMCP {
             "slots": max(1, snap.config.slots),
             "slotText": snap.slotText,
             "room": ["fits": room.fits, "reason": room.reason, "text": snap.roomText] as [String: Any],
-            "running": st.running.map { jobJSON($0, now: now) },
+            // The same numbers as xq status and the menu bar: waiting is jobs plus waits for a simulator
+            "counts": countsJSON(snap.counts),
+            "running": st.running.map { jobJSON($0, in: snap, now: now) },
             "waiting": waiting.enumerated().map { i, j -> [String: Any] in
-                var o = jobJSON(j, now: now)
+                var o = jobJSON(j, in: snap, now: now)
                 o["position"] = i + 1
                 let b: Scheduler.Blocker? = i == 0 ? snap.headBlocker : .ahead(waiting[0])
                 o["blocker"] = b.map { blockerJSON($0, job: j) } ?? NSNull()
                 return o
             },
+            // Waits to borrow a simulator, listed under Waiting after the jobs
+            "simulatorWaits": snap.simWaits.map { simWaitJSON($0, in: snap, now: now) },
             "outside": ProcTable.collapsed(snap.foreign).map {
                 ["pid": Int($0.pid), "name": $0.displayName, "seconds": $0.elapsed, "command": $0.args] as [String: Any]
             },
@@ -469,6 +476,41 @@ public enum XQMCP {
         return o
     }
 
+    /// A job as status lists it: with the simulator loans it uses (Snapshot.loans(of:)), which are part of it
+    static func jobJSON(_ j: Job, in snap: Snapshot, now: Date = Date()) -> [String: Any] {
+        var o = jobJSON(j, now: now)
+        let loans = snap.loans(of: j)
+        if !loans.isEmpty {
+            o["loans"] = loans.map { l -> [String: Any] in
+                var o: [String: Any] = ["label": l.label, "name": l.name, "udid": l.udid]
+                if let n = l.id { o["id"] = n }
+                return o
+            }
+        }
+        return o
+    }
+
+    /// Snapshot.Counts, under the names of its properties
+    static func countsJSON(_ c: Snapshot.Counts) -> [String: Any] {
+        ["running": c.running, "outside": c.outside, "waiting": c.waiting, "waitingJobs": c.waitingJobs,
+         "waitingSimulators": c.waitingSimulators, "loans": c.loans, "loansWithJobs": c.loansWithJobs]
+    }
+
+    /// A wait to borrow a simulator: in status's `simulatorWaits`, and under its simulator's `waiting`. The blocker
+    /// reads as sim_take says it (Lending.Step.why); admitWouldHelp when it waits only for room to boot it
+    static func simWaitJSON(_ w: SimWait, in snap: Snapshot, now: Date = Date()) -> [String: Any] {
+        var o: [String: Any] = [
+            "id": w.id, "label": w.label, "since": iso(w.since), "waitedSeconds": Int(now.timeIntervalSince(w.since)),
+            "simulator": ["name": w.name, "udid": w.udid], "position": Lending.place(of: w, in: snap.state).place,
+        ]
+        if let why = snap.simWaitSteps[w.id]?.why {
+            o["blocker"] = ["kind": why.kind, "text": why.text, "admitWouldHelp": snap.simWaitNeedsRoom(w)] as [String: Any]
+        }
+        if w.admitted { o["admitted"] = true }
+        if w.agent { o["agent"] = true }
+        return o
+    }
+
     static func blockerJSON(_ b: Scheduler.Blocker, job: Job) -> [String: Any] {
         ["kind": b.kind, "text": b.text, "admitWouldHelp": b.waitsForRoom(job) && !job.admitted]
     }
@@ -499,23 +541,15 @@ public enum XQMCP {
             if let p = l.ownerPid { lease["ownerPid"] = Int(p) }
             if let n = l.id { lease["id"] = n }
             if l.agent { lease["agent"] = true }
+            // The jobs that use this loan: it is part of them, not a piece of work of its own
+            let users = snap.users(of: l)
+            if !users.isEmpty { lease["usedBy"] = users.map(\.id) }
             o["lease"] = lease
         } else if let p = snap.simUsers[s.udid] {
             o["usedOutsideXq"] = ["pid": Int(p.pid), "name": p.displayName]
         }
         let waits = Lending.line(for: s.udid, in: snap.state)
-        if !waits.isEmpty {
-            o["waiting"] = waits.map { w -> [String: Any] in
-                var o: [String: Any] = ["id": w.id, "label": w.label, "since": iso(w.since)]
-                switch snap.simWaitSteps[w.id] {
-                case .room(let b)?: o["blocker"] = ["kind": b.kind, "text": b.text]
-                case .waiting(let why)?: o["blocker"] = ["kind": "simulator", "text": why]
-                default: break
-                }
-                if w.admitted { o["admitted"] = true }
-                return o
-            }
-        }
+        if !waits.isEmpty { o["waiting"] = waits.map { simWaitJSON($0, in: snap) } }
         return o
     }
 
