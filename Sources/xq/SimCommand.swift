@@ -14,8 +14,12 @@ struct SimCommand: AsyncParsableCommand {
     struct List: AsyncParsableCommand {
         static let configuration = CommandConfiguration(abstract: "All simulators and who borrowed them.")
 
+        @Flag(help: "Write them as one JSON object (the same shape as simulators in xq status --json).")
+        var json = false
+
         func run() async throws {
             let snap = await Snapshot.take(policy: false)
+            if json { return output(jsonText(SimListReport(snap))) }
             for s in snap.sims { output(Format.simLine(s, in: snap)) }
         }
     }

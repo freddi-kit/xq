@@ -116,7 +116,7 @@ import Testing
         let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(c)) as? [String: Int])
         #expect(json == ["running": 1, "outside": 0, "waiting": 0, "waitingJobs": 2, "waitingSimulators": 0, "loans": 1,
                          "loansWithJobs": 0])
-        #expect(XQMCP.countsJSON(c) as? [String: Int] == json)
+        #expect(StatusReport.object(c) as? [String: Int] == json)
         #expect(try JSONDecoder().decode(Snapshot.Counts.self, from: JSONEncoder().encode(c)) == c)
     }
 
@@ -315,6 +315,27 @@ import Testing
         let sim = try #require(lines.first { $0.contains("AAAA1111") })
         #expect(sim.contains("lent to #1 MyApp UI sim (ends in ") && sim.hasSuffix("), used by #2 MyApp UI tests, waiting: #4 Sketchbook shots"),
                 "\(sim)")
+
+        // The same as JSON (#28): only JSON on stdout, with the same numbers
+        let json = try await cli.run(["status", "--json"])
+        #expect(json.status == 0 && json.err.isEmpty, "\(json.err)")
+        let report = try StatusReport.decoder.decode(StatusReport.self, from: Data(json.out.utf8))
+        #expect(report.schema == StatusReport.schemaVersion && report.policy == "agent")
+        #expect(report.counts.running == 1 && report.counts.waiting == 2 && report.counts.waitingJobs == 1)
+        #expect(report.counts.waitingSimulators == 1 && report.counts.loans == 0 && report.counts.loansWithJobs == 1)
+        #expect(report.running.map(\.id) == [2] && report.running[0].loans?.map(\.id) == [1])
+        #expect(report.waiting.map(\.job.id) == [3] && report.waiting[0].blocker?.kind == "awaitingAgent")
+        #expect(report.simulatorWaits.map(\.id) == [4] && report.simulatorWaits[0].blocker?.text == "lent to #1 MyApp UI sim")
+        let phone = try #require(report.simulators?.first { $0.udid.hasPrefix("AAAA1111") })
+        #expect(phone.lease?.id == 1 && phone.lease?.usedBy == [2] && phone.waiting?.map(\.id) == [4])
+        #expect(sim.hasSuffix(phone.status), "the simulator's words are the text's")
+        let sims = try await cli.run(["sim", "list", "--json"])
+        let list = try StatusReport.decoder.decode(SimListReport.self, from: Data(sims.out.utf8))
+        #expect(sims.err.isEmpty && list.simulators.count == CLI.fakeSims.count && list.booted == 1)
+        #expect(list.simulators.first { $0.udid == phone.udid }?.lease == phone.lease)
+        let history = try await cli.run(["history", "--json"])
+        #expect(history.err.isEmpty, "no 'no history yet' with --json")
+        #expect(try StatusReport.decoder.decode(HistoryReport.self, from: Data(history.out.utf8)).jobs.isEmpty)
 
         // xq wait waits for the jobs, and says so: the wait for the simulator is not one of them
         let wait = try await cli.background(["wait", "--settle", "0"])

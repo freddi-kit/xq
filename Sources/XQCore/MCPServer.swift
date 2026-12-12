@@ -63,6 +63,36 @@ public enum XQMCP {
                  "additionalProperties": false])
     }
 
+    /// The top level of status's structured content (StatusReport). The parts are described in docs/how-it-works.md
+    /// ("Machine-readable status"); more fields may come, so nothing here forbids others
+    static let statusOutputSchema: Value = {
+        let s: Value = ["type": "string"], i: Value = ["type": "integer"], n: Value = ["type": "number"], b: Value = ["type": "boolean"]
+        let list = { (what: String) -> Value in ["type": "array", "items": ["type": "object"], "description": .string(what)] }
+        let counts: Value = .object(["type": "object", "properties": .object(Dictionary(uniqueKeysWithValues: [
+            "running", "outside", "waiting", "waitingJobs", "waitingSimulators", "loans", "loansWithJobs",
+        ].map { ($0, i) }))])
+        return [
+            "type": "object",
+            "properties": [
+                "schema": ["type": "integer", "description": "The shape of this JSON; it changes only when a field is renamed or removed."],
+                "version": s, "taken": ["type": "string", "format": "date-time"], "installedVersion": s, "restartNeeded": b,
+                "policy": s, "config": s, "slots": i, "slotText": s,
+                "room": ["type": "object", "properties": ["fits": b, "reason": s, "text": s]],
+                "policyAnswer": ["type": "object", "properties": ["kind": s]],
+                "machine": ["type": "object", "properties": ["cores": i, "load1": n, "availableGB": n, "totalGB": n, "text": s]],
+                "counts": counts,
+                "running": list("Running jobs and turns."),
+                "waiting": list("Waiting jobs in queue order, each with position and blocker."),
+                "simulatorWaits": list("Waits to borrow a simulator, by number."),
+                "outside": list("Watched programs running outside xq."),
+                "simulators": list("Simulators worth showing; left out when simulators were not read."),
+                "recent": list("Recently finished jobs, newest first."),
+            ],
+            "required": ["schema", "version", "taken", "policy", "config", "slots", "slotText", "room", "policyAnswer", "machine",
+                         "counts", "running", "waiting", "simulatorWaits", "outside", "recent"],
+        ]
+    }()
+
     static let readOnly = Tool.Annotations(readOnlyHint: true, openWorldHint: false)
     static let steering = Tool.Annotations(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false)
     static let destructive = Tool.Annotations(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false)
@@ -75,12 +105,14 @@ public enum XQMCP {
             xcodebuild running outside xq, simulators and who has them, and recent jobs. `counts` has how many run \
             and wait: `waiting` is jobs plus simulator waits. A job that uses a simulator loan (`xq sim take`, \
             sim_take) lists it in its `loans`, and the loan names the job in `usedBy`: the two are one piece of \
-            work, counted once, so `counts.running` is the number of builds and tests under way. Read this first.
+            work, counted once, so `counts.running` is the number of builds and tests under way. Read this first. \
+            The structured content is the JSON of `xq status --json` (its field names are stable; `schema` says \
+            which shape it is), so read fields from it rather than from the text.
             """,
              inputSchema: schema([
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
                 "history": ["type": "integer", "description": "How many recent jobs to include. Default 5."],
-             ]), annotations: readOnly),
+             ]), annotations: readOnly, outputSchema: statusOutputSchema),
         takeTool,
         giveTool,
         Tool(name: "guide", description: """
@@ -248,9 +280,7 @@ public enum XQMCP {
             let snap = await Snapshot.take(sims: true, light: true, policy: false)
             let limit = snap.config.maxBootedSimulators.map { "at most \($0) simulators booted (\(snap.sims.filter(\.booted).count) now)\n" } ?? ""
             return Answer(text: snap.sims.isEmpty ? "no simulators found" : limit + snap.sims.map { Format.simLine($0, in: snap) }.joined(separator: "\n"),
-                          json: ["simulators": snap.sims.map { simJSON($0, in: snap) },
-                                 "maxBooted": snap.config.maxBootedSimulators as Any? ?? NSNull(),
-                                 "booted": snap.sims.filter(\.booted).count])
+                          json: StatusReport.object(SimListReport(snap)))
         case "sim_limit":
             if let n = a.int("max") {
                 guard n >= 0 else { throw ToolError("max must be 0 (no limit) or more") }
@@ -315,48 +345,15 @@ public enum XQMCP {
 
     // MARK: Answers (pure, for the tests)
 
-    /// installed: the version of xq installed since this server started (nil while it is the same)
+    /// installed: the version of xq installed since this server started (nil while it is the same). The JSON is the one
+    /// of xq status --json (StatusReport), with the server's own installedVersion and restartNeeded
     static func status(_ snap: Snapshot, history: Int, installed: String? = nil, now: Date = Date()) -> Answer {
-        let st = snap.state
-        let r = snap.resources
-        let waiting = st.waiting
-        let room = snap.room
-        var json: [String: Any] = [
-            "machine": [
-                "cores": r.cores, "busyCores": r.busyCores as Any? ?? NSNull(), "load1": r.load1,
-                "availableGB": r.availableGB, "totalGB": r.totalGB,
-                "memoryPressure": Resources.pressureWord(r.memoryPressure), "thermal": Resources.thermalWord(r.thermal),
-                "buildCores": snap.buildCores, "ownCores": snap.ownCores, "text": r.text,
-            ] as [String: Any],
-            "version": XQVersion.current,
-            "installedVersion": installed ?? XQVersion.current,
-            "restartNeeded": installed != nil,
-            "policy": Policy.name(snap.config),
-            "config": Store.activeConfig.name,
-            "slots": max(1, snap.config.slots),
-            "slotText": snap.slotText,
-            "room": ["fits": room.fits, "reason": room.reason, "text": snap.roomText] as [String: Any],
-            // The same numbers as xq status and the menu bar: waiting is jobs plus waits for a simulator
-            "counts": countsJSON(snap.counts),
-            "running": st.running.map { jobJSON($0, in: snap, now: now) },
-            "waiting": waiting.enumerated().map { i, j -> [String: Any] in
-                var o = jobJSON(j, in: snap, now: now)
-                o["position"] = i + 1
-                let b: Scheduler.Blocker? = i == 0 ? snap.headBlocker : .ahead(waiting[0])
-                o["blocker"] = b.map { blockerJSON($0, job: j) } ?? NSNull()
-                return o
-            },
-            // Waits to borrow a simulator, listed under Waiting after the jobs
-            "simulatorWaits": snap.simWaits.map { simWaitJSON($0, in: snap, now: now) },
-            "outside": ProcTable.collapsed(snap.foreign).map {
-                ["pid": Int($0.pid), "name": $0.displayName, "seconds": $0.elapsed, "command": $0.args] as [String: Any]
-            },
-            "recent": st.history.suffix(history).reversed().map(doneJSON),
-        ]
-        if !snap.sims.isEmpty { json["simulators"] = snap.notableSims.map { simJSON($0, in: snap) } }
+        var report = StatusReport(snap, history: history, now: now)
+        report.installedVersion = installed ?? XQVersion.current
+        report.restartNeeded = installed != nil
         let version = "xq \(XQVersion.current) (MCP server)"
             + (installed.map { ", but xq was reinstalled since it started (now \($0)): restart the MCP server" } ?? "")
-        return Answer(text: version + "\n" + Format.report(snap, history: history), json: json)
+        return Answer(text: version + "\n" + Format.report(snap, history: history), json: StatusReport.object(report))
     }
 
     /// Why a job waits (nil: the head of the queue, or an ordinary job to come when nothing waits)
@@ -427,7 +424,7 @@ public enum XQMCP {
     static func history(_ state: State, count: Int) -> Answer {
         let done = Array(state.history.suffix(count))
         return Answer(text: done.isEmpty ? "no history yet" : done.map(Format.historyLine).joined(separator: "\n"),
-                      json: ["jobs": done.map(doneJSON)])
+                      json: StatusReport.object(HistoryReport(state, count: count)))
     }
 
     static func policies() -> Answer {
@@ -446,120 +443,20 @@ public enum XQMCP {
 
     static func iso(_ d: Date) -> String { d.formatted(.iso8601) }
 
-    static func jobJSON(_ j: Job, now: Date = Date()) -> [String: Any] {
-        var o: [String: Any] = [
-            "id": j.id, "label": j.label, "project": j.project, "folder": j.cwd, "command": Format.command(j.argv),
-            "phase": j.phase.rawValue, "simulators": j.sims, "solo": j.solo,
-            "created": iso(j.created), "waitedSeconds": Int((j.started ?? now).timeIntervalSince(j.created)),
-        ]
-        if let s = j.started {
-            o["started"] = iso(s)
-            o["runningSeconds"] = Int(now.timeIntervalSince(s))
-        }
-        // A running take's pid is its owner (a shell or the agent); a waiting one's is the process that waits for it
-        o[j.isTake ? (j.phase == .running ? "ownerPid" : "waiterPid") : "xqRunPid"] = Int(j.wrapperPid)
-        if j.isTake {
-            o["take"] = true
-            if j.agentTake { o["agentTake"] = true }
-            if !j.inside.isEmpty { o["inside"] = j.inside.map(Int.init) }
-            if let u = j.until { o["until"] = iso(u) }
-        }
-        if let x = j.xcode { o["xcode"] = x.short }
-        if j.allSims { o["allSimulators"] = true }
-        if !j.notes.isEmpty { o["notes"] = j.notes.map { ["kind": $0.kind, "text": $0.text] } }
-        if let u = j.usage, u.samples > 0 {
-            o["usage"] = ["cores": u.cores, "gb": u.gb, "avgCores": u.avgCores, "peakGB": u.peakGB]
-        }
-        if let d = j.decision {
-            o["decision"] = ["kind": d.kind.rawValue, "reason": d.reason as Any? ?? NSNull(), "by": d.by, "at": iso(d.at), "text": d.text]
-        }
-        return o
-    }
+    /// A job as the tools that change one return it: the shape of a job in status (StatusReport.JobInfo)
+    static func jobJSON(_ j: Job, now: Date = Date()) -> [String: Any] { StatusReport.object(StatusReport.JobInfo(j, now: now)) }
 
-    /// A job as status lists it: with the simulator loans it uses (Snapshot.loans(of:)), which are part of it
-    static func jobJSON(_ j: Job, in snap: Snapshot, now: Date = Date()) -> [String: Any] {
-        var o = jobJSON(j, now: now)
-        let loans = snap.loans(of: j)
-        if !loans.isEmpty {
-            o["loans"] = loans.map { l -> [String: Any] in
-                var o: [String: Any] = ["label": l.label, "name": l.name, "udid": l.udid]
-                if let n = l.id { o["id"] = n }
-                return o
-            }
-        }
-        return o
-    }
-
-    /// Snapshot.Counts, under the names of its properties
-    static func countsJSON(_ c: Snapshot.Counts) -> [String: Any] {
-        ["running": c.running, "outside": c.outside, "waiting": c.waiting, "waitingJobs": c.waitingJobs,
-         "waitingSimulators": c.waitingSimulators, "loans": c.loans, "loansWithJobs": c.loansWithJobs]
-    }
-
-    /// A wait to borrow a simulator: in status's `simulatorWaits`, and under its simulator's `waiting`. The blocker
-    /// reads as sim_take says it (Lending.Step.why); admitWouldHelp when it waits only for room to boot it
+    /// A wait to borrow a simulator, shaped as in status's `simulatorWaits`
     static func simWaitJSON(_ w: SimWait, in snap: Snapshot, now: Date = Date()) -> [String: Any] {
-        var o: [String: Any] = [
-            "id": w.id, "label": w.label, "since": iso(w.since), "waitedSeconds": Int(now.timeIntervalSince(w.since)),
-            "simulator": ["name": w.name, "udid": w.udid], "position": Lending.place(of: w, in: snap.state).place,
-        ]
-        if let why = snap.simWaitSteps[w.id]?.why {
-            o["blocker"] = ["kind": why.kind, "text": why.text, "admitWouldHelp": snap.simWaitNeedsRoom(w)] as [String: Any]
-        }
-        if w.admitted { o["admitted"] = true }
-        if w.agent { o["agent"] = true }
-        return o
+        StatusReport.object(StatusReport.SimWaitInfo(w, in: snap, now: now))
     }
 
     static func blockerJSON(_ b: Scheduler.Blocker, job: Job) -> [String: Any] {
-        ["kind": b.kind, "text": b.text, "admitWouldHelp": b.waitsForRoom(job) && !job.admitted]
+        StatusReport.object(StatusReport.Blocker(b, job: job))
     }
 
-    static func doneJSON(_ d: Done) -> [String: Any] {
-        var o: [String: Any] = ["id": d.id, "label": d.label, "project": d.project, "result": Format.status(d.status),
-                                "ended": iso(d.ended)]
-        o["exitStatus"] = d.status.map { Int($0) } as Any? ?? NSNull()
-        if let s = d.started {
-            o["started"] = iso(s)
-            o["seconds"] = Int(d.ended.timeIntervalSince(s))
-        }
-        if let x = d.xcode { o["xcode"] = x }
-        if let c = d.avgCores { o["avgCores"] = c }
-        if let g = d.peakGB { o["peakGB"] = g }
-        if let p = d.policy { o["policy"] = p }
-        return o
-    }
-
-    static func simJSON(_ s: Sim, in snap: Snapshot) -> [String: Any] {
-        var o: [String: Any] = ["name": s.name, "os": s.os, "udid": s.udid, "booted": s.booted]
-        let line = Format.simLine(s, in: snap)
-        o["status"] = line.range(of: "  ").map { String(line[$0.upperBound...]) } ?? line
-        if let l = snap.lease(s.udid) {
-            var lease: [String: Any] = ["label": l.label, "since": iso(l.since)]
-            if let j = l.jobId { lease["job"] = j }
-            if let u = l.until { lease["until"] = iso(u) }
-            if let p = l.ownerPid { lease["ownerPid"] = Int(p) }
-            if let n = l.id { lease["id"] = n }
-            if l.agent { lease["agent"] = true }
-            // The jobs that use this loan: it is part of them, not a piece of work of its own
-            let users = snap.users(of: l)
-            if !users.isEmpty { lease["usedBy"] = users.map(\.id) }
-            o["lease"] = lease
-        } else if let p = snap.simUsers[s.udid] {
-            o["usedOutsideXq"] = ["pid": Int(p.pid), "name": p.displayName]
-        }
-        let waits = Lending.line(for: s.udid, in: snap.state)
-        if !waits.isEmpty { o["waiting"] = waits.map { simWaitJSON($0, in: snap) } }
-        return o
-    }
-
-    static func outcomeJSON(_ o: Policy.Outcome) -> [String: Any] {
-        switch o {
-        case .builtin: ["kind": "builtin"]
-        case .decided(let d): ["kind": "decided", "allow": d.allow, "reason": d.reason]
-        case .failed(let why): ["kind": "failed", "error": why]
-        }
-    }
+    /// A policy's answer, shaped as status's `policyAnswer`
+    static func outcomeJSON(_ o: Policy.Outcome) -> [String: Any] { StatusReport.object(StatusReport.PolicyAnswer(o)) }
 
     static func outcomeText(_ o: Policy.Outcome, config: Config) -> String {
         switch o {

@@ -26,6 +26,15 @@ All notable changes to this project are listed here. The format follows
   `position`, `waitedSeconds` and `simulator`.
 
 ### Added
+- **Machine-readable status** (#28). `xq status --json` writes the same snapshot as `xq status` as one JSON object on
+  stdout: the machine, the slots and the policy's answer (`policyAnswer`), running and waiting jobs (with why they
+  wait, admits and holds, simulators and loans), the waits to borrow a simulator, simulators, the counts and recent
+  jobs. The field names are stable and documented in
+  [docs/how-it-works.md](docs/how-it-works.md#machine-readable-status-xq-status---json); `schema` (now `1`) changes
+  only when a field is renamed or removed. It is built from the same values as the text, so the two cannot disagree.
+  The MCP tool `status` returns the same object as its structured content (with `installedVersion` and
+  `restartNeeded`), next to the text, and declares an `outputSchema`. `xq history --json` and `xq sim list --json`
+  write the same shapes as the MCP tools `history` and `sim_list`.
 - The MCP tool `status` has `counts` (`running`, `outside`, `waiting`, `waitingJobs`, `waitingSimulators`, `loans`,
   `loansWithJobs`) and `simulatorWaits` (the waits to borrow a simulator, as listed under **Waiting**). A job that uses
   a simulator loan has `loans`, and that simulator's `lease` has `usedBy`.
