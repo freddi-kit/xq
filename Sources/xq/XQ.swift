@@ -46,10 +46,19 @@ struct XQ: AsyncParsableCommand {
 
 struct StatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.", aliases: ["st"])
+        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.",
+        discussion: """
+            --json writes the same snapshot as one JSON object, for scripts. Its field names are stable (see \
+            docs/how-it-works.md, "Machine-readable status"), and `schema` says which shape it is.
+            """,
+        aliases: ["st"])
+
+    @Flag(help: "Write the status as one JSON object instead of text.")
+    var json = false
 
     func run() async throws {
-        output(Format.report(await Snapshot.take()))
+        let snap = await Snapshot.take()
+        output(json ? jsonText(StatusReport(snap)) : Format.report(snap))
     }
 }
 
@@ -280,7 +289,11 @@ struct HistoryCommand: ParsableCommand {
     @Argument(help: "How many to show.")
     var count = 20
 
+    @Flag(help: "Write them as one JSON object (the same shape as recent jobs in xq status --json).")
+    var json = false
+
     func run() throws {
+        if json { return output(jsonText(HistoryReport(Store.readState(), count: count))) }
         let h = Store.readState().history.suffix(count)
         for d in h { output(Format.historyLine(d)) }
         if h.isEmpty { say("no history yet") }

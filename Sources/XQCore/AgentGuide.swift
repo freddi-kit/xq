@@ -78,6 +78,10 @@ public enum AgentGuide {
         simulator)` is everything that waits: the jobs in queue order, then the waits to borrow a simulator \
         (`simulatorWaits` in the JSON), each with why it waits.
 
+        To read status in a script, use `xq status --json` (the status tool returns the same object as structured \
+        content): its field names are stable, and `schema` says which shape it is. Do not cut fields out of the text, \
+        whose wording may change.
+
         ## Rules
 
         - Change only your own jobs. admit, hold, release, front and cancel act on everyone's queue; use them on \
