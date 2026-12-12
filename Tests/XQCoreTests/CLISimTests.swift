@@ -33,10 +33,11 @@ import Testing
         let cli = try CLI()
         defer { cli.remove() }
         let gone = try cli.folder("Gone")
-        let take = try await cli.launch("/bin/sh", ["-c", CLI.ownShell(#"""
+        // exec: if it hangs, stopping the shell stops xq too (a child of the shell would be left running)
+        let take = try await cli.launch("/bin/sh", ["-c", #"""
             cd "$GONE" && rmdir "$GONE" || exit 9
-            "$XQ" sim take AAAA2222 --label "Sketchbook shots" --no-boot --no-wait
-            """#)], env: ["GONE": gone.path])
+            exec "$XQ" sim take AAAA2222 --label "Sketchbook shots" --no-boot --no-wait
+            """#], env: ["GONE": gone.path])
         defer { take.stop() }
         #expect(await take.finish(seconds: 30) == 0, "\(take.err)")
         #expect(take.err.contains("Sketchbook shots: borrowed iPhone 17e (iOS 26.2)"), "\(take.err)")
