@@ -59,13 +59,74 @@ public enum TimeLimit {
     }
 }
 
+/// Runs body for one caller at a time: a caller that comes while it runs waits for that run's answer instead of
+/// starting another. A caller that is cancelled (its time limit ran out) stops waiting at once, and the run goes on
+/// for the others; the next caller after it ends starts a new one. So a command that hangs stays one process, however
+/// often it is asked for. Only for display: an answer may come from a run that started a little before the call
+public final class OneAtATime<T: Sendable>: Sendable {
+    private struct Line {
+        var running = false
+        var next: UInt64 = 0
+        var waiters: [UInt64: CheckedContinuation<T, Never>] = [:]
+    }
+
+    private let body: @Sendable () async -> T
+    private let line = OSAllocatedUnfairLock(initialState: Line())
+
+    public init(_ body: @escaping @Sendable () async -> T) {
+        self.body = body
+    }
+
+    /// The answer of the run in progress, or of a new one. cancelled is returned to a caller that was cancelled
+    public func value(cancelled: T) async -> T {
+        let id = line.withLock { l in
+            l.next += 1
+            return l.next
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (c: CheckedContinuation<T, Never>) in
+                // Checked under the lock, so that a cancellation either comes before (and is seen here) or finds
+                // the waiter to resume
+                let start: Bool? = line.withLock { l in
+                    if Task.isCancelled { return nil }
+                    l.waiters[id] = c
+                    if l.running { return false }
+                    l.running = true
+                    return true
+                }
+                guard let start else { return c.resume(returning: cancelled) }
+                guard start else { return }
+                let body = body, line = line
+                // Not a child of this caller: its cancellation must not end the run the others wait for
+                Task {
+                    let value = await body()
+                    let waiters = line.withLock { l in
+                        defer {
+                            l.waiters = [:]
+                            l.running = false
+                        }
+                        return l.waiters
+                    }
+                    for w in waiters.values { w.resume(returning: value) }
+                }
+            }
+        } onCancel: {
+            line.withLock { $0.waiters.removeValue(forKey: id) }?.resume(returning: cancelled)
+        }
+    }
+
+    /// Whether a run is in progress (tests)
+    var running: Bool { line.withLock { $0.running } }
+}
+
 /// How a snapshot for display (xq status, the menu bar, the MCP tools status and sim_list) gathers its facts: each
 /// one has a time limit, so that the status always comes within a few seconds, however busy the Mac is.
 ///
 /// Decisions never go through here. What starts a job, lends a simulator or shuts one down (Turn.step, Lending.look,
 /// Sims.shutdownIdle and the commands around them) asks ps and simctl itself, waits for the answer, and never reads
 /// the kept list of simulators (SimCache). The snapshots that decide something (xq wait, xq sim tidy) are taken with
-/// `unlimited`, which waits for every answer as before
+/// `unlimited`, which waits for every answer as before (a ps already running in the same process is joined, not
+/// started again: those are commands of their own, with one snapshot at a time)
 public struct Probes: Sendable {
     /// A fact a snapshot may be missing
     public enum Probe: String, Sendable, CaseIterable {
@@ -107,7 +168,9 @@ public struct Probes: Sendable {
     }
 
     public var cpu: @Sendable () async -> Resources = { await Resources.measured() }
-    public var processes: @Sendable () async -> ProcTable = { await ProcTable.current() }
+    /// One ps at a time in this process (OneAtATime): the menu bar app asks every few seconds, and on a Mac where ps
+    /// hangs for minutes each ask that ran out of time used to leave its ps behind (62 at once from one menu bar app)
+    public var processes: @Sendable () async -> ProcTable = { await ProcTable.oneAtATime.value(cancelled: ProcTable([])) }
     public var simulators: @Sendable () async -> [Sim] = { await Sims.list() }
     public var policy: @Sendable (Config, [String: Any]) async -> Policy.Outcome = { await Policy.decide(config: $0, context: $1) }
     public var limits = Limits()
