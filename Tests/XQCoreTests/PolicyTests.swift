@@ -319,6 +319,10 @@ import Testing
         #expect(found?.path == root.appendingPathComponent("MyApp/.xq").path)
         #expect(Settings.projectDirectory(from: root.appendingPathComponent("MyApp").path)?.path == found?.path)
         #expect(Settings.projectDirectory(from: root.path) == nil)
+        // A deleted current folder reads as "": no project, and the search ends (it used to climb ".." forever)
+        #expect(Settings.projectDirectory(from: "") == nil)
+        #expect(Settings.projectDirectory(from: "MyApp/Sources") == nil)
+        #expect(Settings.projectDirectory(from: "/") == nil)
 
         // The user folder in use is never a project, even when it is called .xq
         Store.$home.withValue(root.appendingPathComponent("MyApp/.xq")) {
