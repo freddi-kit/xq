@@ -64,7 +64,8 @@ public struct Snapshot: Sendable {
         var machine = Resources.current()
         if let cpu = await measuring {
             took.append("CPU sample \(cpu.ms) ms")
-            if let r = cpu.value { machine = r } else { late.insert(.cpu) }
+            // The sample joins the last minute of samples (CPUHistory), which the status shows next to it
+            if let r = cpu.value { machine = CPUHistory.keep(r) } else { late.insert(.cpu) }
         }
         let locking = ContinuousClock.now
         var tidied: State?
@@ -494,6 +495,7 @@ public enum Format {
         let st = snap.state
         if admitLine, let line = AdmitWaits.line(snap) { out.append(line) }
         out.append("Machine: \(snap.machineText)")
+        for n in snap.resources.cpuNotes { out.append("  \(n)") }
         out.append("  \(snap.slotText)")
         out.append("  \(snap.roomText)")
         let counts = snap.counts

@@ -77,6 +77,9 @@ test uses a scratch `XQ_HOME` and fake simulators:
   builds ignore it. It is not a user setting, so it is documented only here.
 - `XQ_REMINDER_SECONDS`, in debug builds only, sets how often a waiting `xq run`, `xq take` or `xq sim take` repeats
   that it waits for an admit (3 minutes otherwise), so that a test does not wait that long.
+- `XQ_FAKE_CPU` gives the CPU sample instead of measuring it, in debug builds only: `6.6` (cores in use), or
+  `6.6,2/2` (cores in use, then efficiency cores in use over the number of efficiency cores). Every xq with it set
+  adds that sample to `cpu-samples.json`, so a demo of the last minute of CPU does not depend on the real load.
 
 ## Layout
 

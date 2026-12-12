@@ -112,7 +112,13 @@ lists the scripts in `~/.xq/policies/` and the bundled ones, but not the scripts
 |---|---|
 | `machine.cores` | Number of CPU cores |
 | `machine.load1` | One-minute load average. It is inflated by idle simulator processes, so prefer `busyCores` or `usage` |
-| `machine.busyCores` | Cores in use by the whole Mac, measured over 0.5 s |
+| `machine.busyCores` | Cores in use by the whole Mac, measured over 0.5 s just now |
+| `machine.busyCoresAvg`, `machine.busyCoresPeak` | Cores in use on average and at the peak over the last minute of samples, this one included (see [The CPU over the last minute](how-it-works.md#the-cpu-over-the-last-minute)). `null` when the CPU was not sampled |
+| `machine.cpuSamples`, `machine.cpuSeconds` | How many samples that is, and how far back they reach (seconds). `cpuSamples` is 1 when no other xq sampled the CPU in the last minute: the average is then this sample alone |
+| `machine.cpuNearFull` | `true` when the samples reach back at least 40 s and their average is at least 90 % of the cores |
+| `machine.efficiencyCores` | Number of efficiency cores (Apple silicon), `null` on a Mac with one kind of core |
+| `machine.busyEfficiencyCores`, `machine.busyEfficiencyAvg` | Efficiency cores in use just now and on average over the last minute, `null` without efficiency cores |
+| `machine.efficiencyFull` | `true` when the efficiency cores have been near full over the last minute (as `cpuNearFull`) |
 | `machine.availableGB`, `machine.totalGB` | Memory that can be used right away, and total memory |
 | `machine.thermal` | 0 nominal, 1 fair, 2 serious, 3 critical |
 | `machine.memoryPressure` | 1 normal, 2 warning, 4 critical |
@@ -209,10 +215,9 @@ Start background work through the agent's own way of running commands in the bac
 
 The call reads only the state file every 2 seconds. It looks at the processes (`ps`) and, when someone waits for a
 simulator, the simulators, only when the queue changed, and every 30 seconds otherwise, so many waiting agents cost
-little. On a very busy Mac `ps` can take a long time; a look never runs past the call's deadline (by more than a
-second or two). If `ps` or `simctl` has not answered by then, the call returns at the deadline saying
-`Not known what waits for an admit: ps or simctl gave no answer before the deadline.` (JSON: `"late": true`), with
-the cursor it was given, so the next call starts where this one did.
+little. On a very busy Mac `ps` can take a long time; a look never runs past the call's deadline by more than a
+second or two, and the answer then says `Not known what waits for an admit: ps or simctl gave no answer before the
+deadline.`
 
 If nobody answers, the job waits forever. To wait only for a while, set `agentTimeoutSeconds` in the config. After
 that many seconds without an admit or a hold, the built-in `cores` rule decides for that job. The time counts from

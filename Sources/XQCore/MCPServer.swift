@@ -107,8 +107,8 @@ public enum XQMCP {
 
     public static let tools: [Tool] = [
         Tool(name: "status", description: """
-            What xq is doing now, the same as `xq status`: the machine (CPU, memory, pressure, heat), the slots and \
-            whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
+            What xq is doing now, the same as `xq status`: the machine (CPU now and over the last minute, memory, \
+            pressure, heat), the slots and whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
             admit or hold, the waits to borrow a simulator and why each waits (`simulatorWaits`), programs such as \
             xcodebuild running outside xq, simulators and who has them, and recent jobs. `counts` has how many run \
             and wait: `waiting` is jobs plus simulator waits. A job that uses a simulator loan (`xq sim take`, \
@@ -140,8 +140,9 @@ public enum XQMCP {
             """, inputSchema: schema(), annotations: readOnly),
         Tool(name: "explain", description: """
             Why a waiting job waits: the rule that stops it now, what it would wait for at the head of the queue, what \
-            the policy in use and the built-in rule say, and the full `ctx` a policy script gets (machine, usage, \
-            estimate, running jobs, programs outside xq, slots, config). Without `job`, explains the head of the queue.
+            the policy in use and the built-in rule say, the machine (CPU now and over the last minute), and the full \
+            `ctx` a policy script gets (machine, usage, estimate, running jobs, programs outside xq, slots, config). \
+            Without `job`, explains the head of the queue.
             """,
              inputSchema: schema(["job": job]), annotations: readOnly),
         waitForAdmitTool,
@@ -253,7 +254,7 @@ public enum XQMCP {
             return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy())
         case "explain":
             let id = try a.optionalJob()
-            async let measuring = Resources.measured()
+            async let measuring = Resources.sampled()
             let procs = await ProcTable.current()
             let machine = await measuring
             let state = (try? Store.update { s -> State in
@@ -440,6 +441,10 @@ public enum XQMCP {
             json["waiting"] = 0
             lines.append("nothing is waiting. For a job that comes now:")
         }
+        // What the machine is like, and what the last minute of CPU samples says (facts, not advice)
+        lines.append("machine: " + resources.text)
+        lines.append(contentsOf: resources.cpuNotes)
+        json["machine"] = ["text": resources.text, "notes": resources.cpuNotes] as [String: Any]
         lines.append("policy \(name): " + outcomeText(outcome, config: config))
         lines.append("built-in rule: " + (builtin.map { "wait: \($0.text)" } ?? "one more fits"))
         if let data = try? JSONSerialization.data(withJSONObject: ctx, options: [.prettyPrinted, .sortedKeys]) {

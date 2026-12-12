@@ -186,6 +186,51 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   With `exclusiveDerivedData: false`, test jobs may share it with each other too, and only builds get it to
   themselves (see [Configuration](configuration.md#queue)).
 
+### The CPU over the last minute
+
+xq samples the CPU over half a second: the time each core spent busy, from the kernel's per-core counters. On a busy
+Mac one sample swings a lot: `6.6/10` one moment, `10/10` the next. So `xq status` shows the last minute of samples
+next to it:
+
+```
+Machine: CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min), load 470.1/10 cores (47.01), …
+  warning: CPU near full for the last minute: 9.4/10 cores in use on average (load average 470.1, for context only: xq does not decide by it)
+  E-cores full for the last minute: 2.0/2 efficiency cores in use on average (the other cores: 7.4/8)
+```
+
+- **The average** weighs each sample by how long it measured; **the peak** is the busiest sample.
+- **The warning** comes when the samples reach back at least 40 s and their average is at least 90 % of the cores.
+  It says what was measured, nothing more. The load average comes with it as context only: xq leaves it out of its
+  decisions (see [Built-in policies](configuration.md#built-in-policies)).
+- **E-cores full**: Apple silicon has performance and efficiency cores. While simulators boot and run, the background
+  work inside them (their daemons run at background priority) can keep the efficiency cores at 100 % while the
+  performance cores are partly idle. A figure for the whole Mac hides that, so it is shown apart when the efficiency
+  cores have been near full for the last minute. Which cores are efficiency cores comes from the device tree
+  (`cluster-type`), checked against `hw.perflevel1.logicalcpu`. An Intel Mac has one kind of core and shows nothing
+  apart.
+
+`xq status --json` and the MCP tools `status` (in `machine`) and `explain` (in `machine` and `ctx.machine`), and a
+policy script's `ctx.machine`, give the same as values: `busyCoresAvg`, `busyCoresPeak`, `cpuSamples`, `cpuSeconds`, `cpuNearFull`,
+`efficiencyCores`, `busyEfficiencyCores`, `busyEfficiencyAvg`, `efficiencyFull`, and the lines in `notes` (see
+[The ctx object](policies.md#the-ctx-object)). The built-in policies still decide by the sample taken at that moment.
+
+**Where the samples come from.** `xq` commands are short-lived, so the samples are kept in `cpu-samples.json` in the
+state folder (`XQ_HOME` moves it with the rest), for every xq on the Mac to add to and read:
+
+- every xq that samples the CPU adds its sample: `xq status`, the MCP tools `status` and `explain`, `xq policy check`,
+  and each waiting `xq run` or simulator wait at each of its checks (every 2 s);
+- the menu bar app adds one at each refresh. While its menu is closed it takes no sample of its own; it adds the CPU
+  time used since its last refresh instead (every 10 s while something runs or waits, every 30 s when idle).
+
+So while anything runs or waits, there are samples. When nothing does and the menu bar app is not running, there may
+be none: the status then shows the sample taken just now, and says so: `CPU 3.1/10 cores in use (one sample: no
+others from the last minute)`.
+
+The file keeps two minutes of samples, at most 300 (a few kilobytes). A write replaces it in one step, so a reader
+never sees half of one. Writers take turns with `flock` on `cpu-samples.lock`, never waiting: a sample that finds the
+lock taken is not kept, and another comes soon. A sample less than a second after the newest one is not written
+either. A missing, unreadable or old file is the same as no samples, and deleting it is harmless.
+
 ## Simulators
 
 - **Naming.** A simulator is found the same way everywhere (`--sim` of `xq run` and `xq take`, `xq sim take`,
@@ -450,7 +495,7 @@ Keys are written in sorted order.
 | `slotText` | string | The slots and the policy in words, as on the second line of `xq status` |
 | `room` | object | Whether one more job fits now: `fits` (boolean), `reason` (short, as in the menu), `text` (as on the third line of `xq status`) |
 | `policyAnswer` | object | What the policy said about the next job: `kind` is `builtin` (the built-in rule decides, or the policy was not asked), `decided` (with `allow` and `reason`) or `failed` (with `error`) |
-| `machine` | object | `cores`, `busyCores` (measured; `null` if not), `load1`, `availableGB`, `totalGB`, `memoryPressure` (`normal`, `warning`, `critical`), `thermal` (`normal`, `warm`, `hot`, `very hot`), `buildCores` (used by builds and simulators), `ownCores` (used by xq's jobs), `text` (the first line of `xq status`) |
+| `machine` | object | `cores`, `busyCores` (measured; `null` if not), `load1`, `availableGB`, `totalGB`, `memoryPressure` (`normal`, `warning`, `critical`), `thermal` (`normal`, `warm`, `hot`, `very hot`), `buildCores` (used by builds and simulators), `ownCores` (used by xq's jobs), `text` (the first line of `xq status`). The last minute of CPU samples (see [The CPU over the last minute](#the-cpu-over-the-last-minute)): `busyCoresAvg` and `busyCoresPeak` (`null` when the CPU was not sampled), `cpuSamples` and `cpuSeconds` (`0` then), `cpuNearFull`, `efficiencyCores`, `busyEfficiencyCores` and `busyEfficiencyAvg` (`null` on a Mac with one kind of core), `efficiencyFull`, and `notes` (the fact lines under the Machine line of `xq status`, such as `warning: CPU near full for the last minute: …`; empty when there are none) |
 | `counts` | object | The numbers of the headings: `running`, `outside`, `waiting` (= `waitingJobs` + `waitingSimulators`), `waitingJobs`, `waitingSimulators`, `loans` (loans that no job uses), `loansWithJobs` (see [What runs and what waits](#what-runs-and-what-waits-one-count)) |
 | `running` | array of jobs | Running jobs and turns |
 | `waiting` | array of jobs | Waiting jobs and turns in queue order. Each also has `position` (1 is the head) and `blocker` (why it waits: the head's own reason, `ahead` for the others; `null` when it starts at its next check) |
@@ -538,7 +583,10 @@ For example, with a running job, a job that uses a loan, a waiting job and a wai
 After an update, `brew services restart freddi-kit/xq/xq` starts the new one; `./install.sh` restarts the one it
 started on its own. While the menu is open it refreshes every 2 s and lists simulators every 15 s. While it is closed,
 only the icon needs data. It then refreshes every 10 s (30 s when idle), skips the CPU measurement and the policy
-script, and lists simulators only once a minute for idle shutdown. Running times count up on their own, without
+script, and lists simulators only once a minute for idle shutdown. It still adds a sample of the CPU time used since
+its last refresh to the [last minute of samples](#the-cpu-over-the-last-minute). While the CPU or the efficiency
+cores have been near full for the last minute, the menu shows **CPU full** or **E-cores full** next to memory
+pressure and heat. Running times count up on their own, without
 redrawing the menu.
 
 The header counts what runs and what waits (`2 running · 2 waiting`), and the icon shows the same numbers (`2+2`).

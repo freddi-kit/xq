@@ -51,6 +51,17 @@ All notable changes to this project are listed here. The format follows
   `loansWithJobs`) and `simulatorWaits` (the waits to borrow a simulator, as listed under **Waiting**). A job that uses
   a simulator loan has `loans`, and that simulator's `lease` has `usedBy`.
 - `xq guide` (and the MCP tool `guide`) has a short section on reading the status: count pieces of work, not numbers.
+- **The CPU over the last minute** (#26). One 0.5 s sample swings a lot on a busy Mac, and could look low while the
+  Mac was saturated. `xq status` and the MCP tool `explain` now show the average and the peak over the last minute
+  next to it (`CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min)`), and a plain
+  warning when it has stayed near full: `warning: CPU near full for the last minute`, with the load average as context
+  only. On Apple silicon they also say `E-cores full for the last minute` when the efficiency cores have been near
+  full, which the whole-Mac figure hides. Every xq that samples the CPU, and the menu bar app at each refresh, adds to
+  `cpu-samples.json` in the state folder. The MCP tool `status` and `xq status --json` (in `machine`, with the lines
+  in `notes`; `schema` stays `1`) and `ctx.machine` (policy scripts, `explain`) gain `busyCoresAvg`, `busyCoresPeak`,
+  `cpuSamples`, `cpuSeconds`, `cpuNearFull`, `efficiencyCores`, `busyEfficiencyCores`, `busyEfficiencyAvg` and
+  `efficiencyFull`. The built-in policies still decide by the sample taken at that moment, and still leave the load
+  average out. See [The CPU over the last minute](docs/how-it-works.md#the-cpu-over-the-last-minute).
 - `xq status --fast` and `fast` of the MCP tool `status`: no CPU sample, `simctl` or policy script; the last list of
   simulators is shown with its age.
 - `xq status --json`, `xq sim list --json` and the MCP tools `status` and `sim_list` name what gave no answer in
@@ -69,8 +80,6 @@ All notable changes to this project are listed here. The format follows
     first process above it that is not a shell); one whose shell has exited is listed as `owner unknown`.
   - `xq status` and the MCP tool `status` start with `Waiting for an admit: ...`; `xq status --json` and the MCP
     tool's JSON have the same items in `waitingForAdmit` (a new key, left out under other policies; `schema` stays `1`).
-  - On a very busy Mac the wait keeps its deadline: its look with `ps` and `simctl` is cut at the deadline, and the
-    answer then says that what waits for an admit is not known (`"late": true`) and gives back the same cursor.
   - The menu bar marks jobs, turns and simulator waits that wait for an admit (**Needs an admit**) and counts them in
     its header.
   - A waiting `xq run`, `xq take` or `xq sim take` says again every 3 minutes that it waits for an admit, for how long,

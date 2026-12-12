@@ -162,6 +162,24 @@ public struct StatusReport: Codable, Equatable, Sendable {
         public var ownCores: Double
         /// As the first line of xq status says it
         public var text: String
+        /// The last minute of CPU samples (CPUHistory, Policy.cpuMinute; the same keys as ctx.machine). Average and
+        /// peak cores in use, weighted by how long each sample measured: null when the CPU was not sampled
+        @ExplicitNull public var busyCoresAvg: Double?
+        @ExplicitNull public var busyCoresPeak: Double?
+        /// How many samples, and how many seconds they cover (0 when not sampled)
+        public var cpuSamples: Int
+        public var cpuSeconds: Double
+        /// The samples reach back far enough and average near all cores
+        public var cpuNearFull: Bool
+        /// Efficiency cores (Apple silicon): how many, in use in this sample, and on average over the minute. null on
+        /// a Mac with one kind of core
+        @ExplicitNull public var efficiencyCores: Int?
+        @ExplicitNull public var busyEfficiencyCores: Double?
+        @ExplicitNull public var busyEfficiencyAvg: Double?
+        /// The efficiency cores have been near full for the last minute
+        public var efficiencyFull: Bool
+        /// The fact lines under the Machine line of xq status (CPU near full, E-cores full); empty when none
+        public var notes: [String]
 
         init(_ snap: Snapshot) {
             let r = snap.resources
@@ -176,6 +194,17 @@ public struct StatusReport: Codable, Equatable, Sendable {
             ownCores = snap.ownCores
             // Says so when the CPU sample gave no answer in time (busyCores is then null)
             text = snap.machineText
+            let m = r.minute
+            busyCoresAvg = m?.avg
+            busyCoresPeak = m?.peak
+            cpuSamples = m?.samples ?? 0
+            cpuSeconds = m?.seconds ?? 0
+            cpuNearFull = r.cpuNearFull
+            efficiencyCores = r.efficiencyCores
+            busyEfficiencyCores = r.busyEfficiency
+            busyEfficiencyAvg = m?.efficiencyAvg
+            efficiencyFull = r.efficiencyFull
+            notes = r.cpuNotes
         }
     }
 

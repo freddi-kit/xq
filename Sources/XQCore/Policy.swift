@@ -219,7 +219,7 @@ public enum Policy {
             "machine": [
                 "cores": r.cores, "load1": r.load1, "busyCores": r.busyCores.map { $0 as Any } ?? nul,
                 "availableGB": r.availableGB, "totalGB": r.totalGB, "thermal": r.thermal, "memoryPressure": r.memoryPressure,
-            ] as [String: Any],
+            ].merging(cpuMinute(r), uniquingKeysWith: { a, _ in a }) as [String: Any],
             "usage": [
                 "buildCores": Scheduler.buildCores(state: s, procs: procs, foreignRoots: roots),
                 "ownCores": Scheduler.ownCores(state: s, procs: procs),
@@ -237,6 +237,25 @@ public enum Policy {
             "youngestSeconds": youngest.map { $0 as Any } ?? nul,
             "builtin": ["allow": builtin == nil, "reason": builtin?.text ?? "", "maxSlots": cap.slots, "maxSlotsWhy": cap.why] as [String: Any],
             "config": rawConfig(),
+        ]
+    }
+
+    /// The last minute of CPU samples and the efficiency cores (ctx.machine, and the MCP tool status). null where not
+    /// known: busyCoresAvg and busyCoresPeak when the CPU was not sampled, the efficiency values on a Mac with one kind
+    /// of core
+    public static func cpuMinute(_ r: Resources) -> [String: Any] {
+        let nul = NSNull()
+        let m = r.minute
+        return [
+            "busyCoresAvg": m.map { $0.avg as Any } ?? nul,
+            "busyCoresPeak": m.map { $0.peak as Any } ?? nul,
+            "cpuSamples": m?.samples ?? 0,
+            "cpuSeconds": m?.seconds ?? 0,
+            "cpuNearFull": r.cpuNearFull,
+            "efficiencyCores": r.efficiencyCores.map { $0 as Any } ?? nul,
+            "busyEfficiencyCores": r.busyEfficiency.map { $0 as Any } ?? nul,
+            "busyEfficiencyAvg": m?.efficiencyAvg.map { $0 as Any } ?? nul,
+            "efficiencyFull": r.efficiencyFull,
         ]
     }
 
