@@ -56,6 +56,27 @@ All notable changes to this project are listed here. The format follows
 - `xq status --json`, `xq sim list --json` and the MCP tools `status` and `sim_list` name what gave no answer in
   time in `late`, and the age of the kept list of simulators in `simulatorsAsOf` (new keys; `schema` stays `1`).
 - The log category `probes`.
+- **Telling an agent what waits for an admit** (agent policy only). xq does not decide when to admit: it reports what
+  waits for an admit and what changed, and the agent (or the person) decides.
+  - The MCP tool `wait_for_admit` (`wait` up to 600 seconds, `cursor`, `all`) and `xq wait --admit` (`--cursor`,
+    `--follow`, `--owner`, `--all`, `--timeout`) block until something of the caller's starts waiting for an admit (a
+    job or turn at the head of the queue, or the boot of a simulator for a loan), until something of the caller's
+    stops waiting for one, until, while something of the caller's waits for one, a job or turn ends or a simulator is
+    given back, or until the deadline (kept on a busy Mac: when ps or simctl gives no answer in time, it returns then
+    with `late`). The answer lists
+    what waits for an admit, what else of the caller's waits and why, what changed, and a cursor for the next call,
+    so the same picture is not answered twice. The caller's items are those started under its agent's process (the
+    first process above it that is not a shell); one whose shell has exited is listed as `owner unknown`.
+  - `xq status` and the MCP tool `status` start with `Waiting for an admit: ...`; `xq status --json` and the MCP
+    tool's JSON have the same items in `waitingForAdmit` (a new key, left out under other policies; `schema` stays `1`).
+  - On a very busy Mac the wait keeps its deadline: its look with `ps` and `simctl` is cut at the deadline, and the
+    answer then says that what waits for an admit is not known (`"late": true`) and gives back the same cursor.
+  - The menu bar marks jobs, turns and simulator waits that wait for an admit (**Needs an admit**) and counts them in
+    its header.
+  - A waiting `xq run`, `xq take` or `xq sim take` says again every 3 minutes that it waits for an admit, for how long,
+    and how to admit it.
+  - `xq guide`, the MCP server's instructions and the tool descriptions describe the loop: start the work, wait,
+    read `explain` and `status`, then admit, hold, or wait again.
 
 ## [0.7.0] - 2026-12-11
 

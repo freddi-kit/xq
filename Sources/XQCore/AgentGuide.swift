@@ -26,7 +26,8 @@ public enum AgentGuide {
         for a job that may use any simulator. The command gets the UDIDs in XQ_SIM_UDID and XQ_SIM_UDIDS.
         - xq waits for the turn by itself. Do not poll with pgrep or sleep; to wait for other work, use `xq wait`.
         - Under the agent policy, a job beyond `slots` waits until an agent admits it, and that agent may be you: \
-        run `xq run` in the background (not in a call that blocks you), so that you can check status and admit it.
+        run `xq run` in the background (not in a call that blocks you), so that you can wait for admits and admit \
+        it (see "Under the agent policy" below).
 
         ## Xcode, and Xcode's MCP tools: take, then give
 
@@ -64,8 +65,8 @@ public enum AgentGuide {
         UDID and its number; `xq sim give <number>` returns it. Only the one who borrowed a simulator gives it back. \
         Never use a simulator that xq says is lent to someone else. Booting a shut-down simulator takes room, so \
         beyond the slots the policy decides it as for one more job: under the agent policy, sim_take then answers \
-        that booting it waits for an agent to admit it, and you may admit your own wait (admit with its number) \
-        once explain or status shows the Mac has room. At most maxBootedSimulators may be booted at once (see \
+        that booting it waits for an agent to admit it, and you may admit your own wait (admit with its number; \
+        see "Under the agent policy" below). At most maxBootedSimulators may be booted at once (see \
         sim_limit); under the agent policy you may change it with sim_limit, but only when asked or when the Mac \
         is clearly short of memory, since it applies to everyone.
 
@@ -82,12 +83,37 @@ public enum AgentGuide {
         content): its field names are stable, and `schema` says which shape it is. Do not cut fields out of the text, \
         whose wording may change.
 
+        ## Under the agent policy: admits
+
+        Under the agent policy, a job or a turn beyond `slots`, and the boot of a shut-down simulator for a loan, \
+        waits until someone admits it, and that may be you. xq does not judge when: it tells you what waits for an \
+        admit and what changed, and you decide. The loop:
+
+        1. Start the work: `xq run` through your tool's way of running a command in the background (one that keeps your \
+        shell as its parent), take, or sim_take. Not with `&` or `nohup` in a shell that exits at once: xq tells \
+        whose a job is by the processes above it, and then it can only say "owner unknown".
+        2. Call wait_for_admit (from a shell: `xq wait --admit`). It returns when something of yours starts or stops \
+        waiting for an admit, when something ends while it waits (a job or turn, or a simulator given back), or \
+        after `wait` seconds (up to 600; a long call is fine). It lists what waits for an admit (number, label, how long), what \
+        else of yours waits and why, and what changed.
+        3. Read explain (`job: <number>`) and status for the figures: the machine, what runs, what the built-in \
+        rule alone would say.
+        4. Decide: admit it, hold it with a reason, or leave it for now.
+        5. Call wait_for_admit again with the `cursor` from its last answer (`xq wait --admit --cursor ...`), so that \
+        the same picture is not answered again. Stop when nothing of yours waits.
+
+        status (and `xq status`) also starts with the line `Waiting for an admit: ...` (`waitingForAdmit` in \
+        its JSON). That line, like the rest of status, covers everyone's items, so status has no `all`; only the \
+        wait tells yours from others'. Yours are the jobs, turns, \
+        loans and simulator waits started under your agent's process; subagents that share it are not told apart. \
+        `all: true` (`--all`) covers everyone's: admit other people's items only when the person you work for asks.
+
         ## Rules
 
         - Change only your own jobs. admit, hold, release, front and cancel act on everyone's queue; use them on \
         other jobs only when the person you work for asks.
-        - Under the agent policy, a job beyond the slots (your take too) waits until someone admits it. Look with \
-        explain first, then admit it if the Mac has room.
+        - Under the agent policy, a job beyond the slots (your take too) waits until someone admits it. You judge, \
+        from explain and status; xq only tells you what waits and what changed (wait_for_admit).
         - status answers within a few seconds, however busy the Mac is. What it could not learn in time is named in \
         `late` (and in the text: `CPU unknown (took too long)`, `ps took too long`, simulators `as of` some time \
         ago). Do not admit on such a status: explain waits for real answers.

@@ -431,8 +431,8 @@ example `machine.busyCores` is `null` when the CPU was not measured, `simulators
 were not read (the MCP tool's `simulators: false`), and a running job has no `blocker`. Some values come from
 probes (the process table, `simctl`, the CPU measurement, a policy script), which have time limits: `late` names
 those that gave no answer in time, and what they would have given is then missing (`busyCores` is `null`) or comes
-from the last list xq kept (`simulatorsAsOf`). Lists of things xq does not show today (for example, which
-jobs wait for an admit) may also come as new keys.
+from the last list xq kept (`simulatorsAsOf`). Lists of things xq does not show today may also come as new keys,
+as `waitingForAdmit` did (left out under policies other than `agent`).
 
 Dates are ISO 8601 in UTC (`2026-12-12T09:30:00Z`), durations are whole seconds, sizes are GB and CPU is in cores.
 Keys are written in sorted order.
@@ -460,6 +460,7 @@ Keys are written in sorted order.
 | `recent` | array of finished jobs | The last five finished jobs (MCP: `history`), newest first |
 | `late` | array of strings | What gave no answer within its time limit: `cpu`, `processes`, `simulators`, `policy`, `lock` (see [A status on a very busy Mac](#a-status-on-a-very-busy-mac)). Empty when everything answered. With `processes`, `outside` is empty because it is unknown, and `room.fits` is `false` |
 | `simulatorsAsOf` | date | Set when `simulators` is the last list xq kept (`simctl` gave no answer in time, or `--fast`), not one made just now: when that list was made. Left out otherwise |
+| `waitingForAdmit` | array | Under the `agent` policy, what waits for an admit, in number order, as the line `Waiting for an admit:` lists it: `id`, `kind` (`job`, `turn`, or `boot` for the boot of a shut-down simulator for a loan), `label`, `project` (a job or turn), `simulator` (a boot), `since`, `seconds`, `builtinRuleInSeconds` (with `agentTimeoutSeconds`) and `text`. Left out under another policy (see [Knowing what waits for an admit](policies.md#knowing-what-waits-for-an-admit)) |
 
 **A job** (also what `admit`, `hold`, `release`, `front`, `cancel`, `take`, `give` and `explain` return as `job`):
 
@@ -612,9 +613,10 @@ old rules. The tool `status` shows the server's version.
 
 | Tool | Input | What it does |
 |---|---|---|
-| `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON: the structured content is the object of `xq status --json` (see [Machine-readable status](#machine-readable-status-xq-status---json)), with `installedVersion` and `restartNeeded`, and the tool declares it as its `outputSchema`. `counts` has how many run and wait (`running`, `outside`, `waiting` = `waitingJobs` + `waitingSimulators`, `loans`, `loansWithJobs`). `waiting` lists the waiting jobs, and `simulatorWaits` the waits to borrow a simulator: `{id, label, since, waitedSeconds, simulator: {name, udid}, position, blocker: {kind, text, admitWouldHelp}}`, with the blocker as `sim_take` gives it, plus `admitted` and `agent` when they apply. A job that uses a simulator loan has `loans` (`[{id, label, name, udid}]`), and that simulator's `lease` has `usedBy` (the job numbers): the two are one piece of work (see [What runs and what waits](#what-runs-and-what-waits-one-count)) |
+| `status` | `simulators` (default true), `fast` (default false, as `xq status --fast`), `history` (default 5) | What `xq status` shows, as text and as JSON: the structured content is the object of `xq status --json` (see [Machine-readable status](#machine-readable-status-xq-status---json)), with `installedVersion` and `restartNeeded`, and the tool declares it as its `outputSchema`. `counts` has how many run and wait (`running`, `outside`, `waiting` = `waitingJobs` + `waitingSimulators`, `loans`, `loansWithJobs`). `waiting` lists the waiting jobs, and `simulatorWaits` the waits to borrow a simulator: `{id, label, since, waitedSeconds, simulator: {name, udid}, position, blocker: {kind, text, admitWouldHelp}}`, with the blocker as `sim_take` gives it, plus `admitted` and `agent` when they apply. A job that uses a simulator loan has `loans` (`[{id, label, name, udid}]`), and that simulator's `lease` has `usedBy` (the job numbers): the two are one piece of work (see [What runs and what waits](#what-runs-and-what-waits-one-count)). `late` names what gave no answer in time, and under the `agent` policy `waitingForAdmit` lists what waits for an admit (the text then starts with `Waiting for an admit:`) |
 | `guide` | none | How to work through xq, in Markdown, the same as `xq guide`. The server's instructions ask agents to read it before their first build or test |
 | `explain` | `job` (default: the first waiting job) | Why the job waits now, what it would wait for at the head of the queue, the policy's and the built-in rule's answers, and the `ctx` |
+| `wait_for_admit` | `wait` (seconds, 0 to 600, default 60), `cursor` (from the last answer), `all` (default false) | Under the `agent` policy, waits until something of the agent's starts or stops waiting for an admit, or until, while something does, a job or turn ends or a simulator is given back, or until `wait` passes (`late: true` when ps or simctl gave no answer by then). Answers with what waits for an admit (`waitingForAdmit`), what else of the agent's waits (`waitingForOther`), what changed (`changes`), why it returned (`reason`: `waits`, `changed`, `deadline`, or `policy` under another policy) and the `cursor` for the next call. The same as `xq wait --admit` (see [Knowing what waits for an admit](policies.md#knowing-what-waits-for-an-admit)) |
 | `history` | `count` (default 20) | Finished jobs, as `xq history --json` |
 | `admit` | `job`, `reason` | Let the job skip the room check (see [Admit and hold](policies.md#admit-and-hold)) |
 | `hold` | `job`, `reason` (required) | Keep the job waiting with this reason |
@@ -629,6 +631,12 @@ old rules. The tool `status` shows the server's version.
 | `sim_limit` | `max` (0 for no limit) | `maxBootedSimulators` and how many simulators are booted now. With `max`, sets it for everyone, but only under the `agent` policy; under another policy it is refused, and the person sets it in the menu bar or the config |
 | `policy_list`, `policy_use` | `name` | List policies, and choose one in your config file in use, like `xq policy use` |
 | `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |
+
+Under the `agent` policy, the text of `status` starts with what waits for an admit
+(`Waiting for an admit: #31 MyApp sample build (2 min)`), before the server's version, and its JSON has the same items
+in `waitingForAdmit` (`id`, `kind`: `job`, `turn` or `boot`, `label`, `project` or `simulator`, `since`, `seconds`).
+The tool `wait_for_admit` blocks for up to `wait` seconds; Claude Code moves an MCP call that runs longer than 2
+minutes to the background and hands over its result when it ends, so a long `wait` does not stop the agent.
 
 Decisions made through MCP are shown as `(MCP)`, for example `admitted (MCP): small job`. In the JSON of `status`, a
 job with a command has the pid of its `xq run` in `xqRunPid`. A take has `"take": true`, its time limit in `until`,

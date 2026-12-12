@@ -254,7 +254,7 @@ import Testing
 
     @Test func listsEveryToolWithAnObjectSchema() {
         let names = XQMCP.tools.map(\.name)
-        #expect(names == ["status", "take", "give", "guide", "explain", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
+        #expect(names == ["status", "take", "give", "guide", "explain", "wait_for_admit", "history", "admit", "hold", "release", "front", "cancel", "sim_list", "sim_take",
                           "sim_give", "sim_limit", "policy_list", "policy_use", "config_list", "config_use"])
         for t in XQMCP.tools {
             #expect(t.inputSchema.objectValue?["type"] == "object", "\(t.name)")
@@ -262,7 +262,7 @@ import Testing
             #expect(!(t.description ?? "").contains("\u{2026}"))
         }
         // sim_take waits like take, with the same argument
-        for name in ["take", "sim_take"] {
+        for name in ["take", "sim_take", "wait_for_admit"] {
             let props = XQMCP.tools.first { $0.name == name }?.inputSchema.objectValue?["properties"]?.objectValue
             #expect(props?["wait"]?.objectValue?["type"] == "integer", "\(name)")
         }

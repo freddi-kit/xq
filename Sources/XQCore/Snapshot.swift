@@ -488,10 +488,11 @@ public enum Format {
         return "\(sim.name) (\(sim.os)) \(sim.udid.prefix(8))  " + tags.joined(separator: ", ")
     }
 
-    /// Body of xq status
-    public static func report(_ snap: Snapshot, history: Int = 5) -> String {
+    /// Body of xq status. admitLine: start with what waits for an admit (under the agent policy)
+    public static func report(_ snap: Snapshot, history: Int = 5, admitLine: Bool = true) -> String {
         var out: [String] = []
         let st = snap.state
+        if admitLine, let line = AdmitWaits.line(snap) { out.append(line) }
         out.append("Machine: \(snap.machineText)")
         out.append("  \(snap.slotText)")
         out.append("  \(snap.roomText)")

@@ -150,6 +150,70 @@ way. An agent that asks for a turn and gets `waiting for an agent to admit it` b
 `xq run`: it should run it in the background, not in a call that blocks it, so that it can still check `status` and
 `admit` the job (`xq guide` tells agents this).
 
+Only the job at the head of the queue waits for an admit: the jobs behind it wait for the queue (`#7 ... is waiting
+ahead`). A job behind the head that is admitted keeps its place and starts after the head.
+
+### Knowing what waits for an admit
+
+xq does not decide when to admit: the agent (or you) does. xq tells what waits for an admit, for how long, and what
+changed:
+
+- `xq status` and the MCP tool `status` start with a line such as
+  `Waiting for an admit: #31 MyApp sample build (2 min), #33 iPhone 17e boot for MyApp screenshots (40 sec)`
+  (`none` when nothing does; the line is left out under other policies). `xq status --json` and the JSON of the MCP
+  tool `status` have the same items in `waitingForAdmit` (left out under other policies). Like the rest of
+  `xq status`, the line covers everyone's items, so `xq status` has no `--all`: only `xq wait --admit` and
+  `wait_for_admit` tell yours from others'.
+- The menu bar marks such a job, turn or simulator wait with **Needs an admit** and counts them in its header
+  (`2 need an admit`).
+- A waiting `xq run`, `xq take` or `xq sim take` says it again every 3 minutes while it waits for an admit:
+  `#31 MyApp sample build: still waits for an admit (for 6 min): xq admit 31, or the MCP tool admit`.
+- **One blocking call** tells an agent when to look: the MCP tool `wait_for_admit` (with `wait` up to 600 seconds),
+  or `xq wait --admit` for a harness that wakes an agent when a background command exits, and for people. It returns
+  when something of the caller's starts waiting for an admit, when something of the caller's that the cursor saw
+  waiting for one no longer waits (it started, was admitted or held, left, or its loan began), when, while something
+  of the caller's waits for one, a job or turn that ran ends or a simulator is given back (or shut down by xq), or at
+  the deadline. If ps or simctl gives no answer before the deadline (a very busy Mac), it returns then, saying that
+  it does not know what waits (`late: true`), with the cursor it was given. It never returns because the Mac has
+  room. Its answer lists what waits for an admit (number, label, kind, how long), what else of
+  the caller's waits and why, what changed, and a cursor.
+
+The agent then reads `explain` and `status` for the figures, and admits, holds, or leaves it, and calls the wait again
+with the cursor. The cursor (such as `1765520000.250;31;30;1765519990;AAAA1111`) says where the last answer left
+off: when it was read, what waited for an admit then, the last finished job in the history, and the simulators given
+back last. A call with it returns only for something new, so an agent that decided "not yet" is not woken by the same
+picture. Without a cursor, a call returns at once if something already waits. The cursor is worked out from the state
+file (the history of finished jobs, in the order they ended, and when each simulator was given back), so nothing new
+is stored, and it works across xq processes and after the MCP server restarts.
+
+```sh
+xq wait --admit                      # returns when something of yours waits for an admit, or changes while it does
+xq wait --admit --cursor "<cursor>"  # the next change after the answer that gave the cursor
+xq wait --admit --follow             # keeps printing a line for each change (a monitor for a whole session)
+xq wait --admit --all --timeout 60   # everyone's, for at most a minute
+```
+
+`xq wait --admit` prints one line per item and per change on standard output
+(`waits for an admit: #31 MyApp sample build (2 min)`, `changed: #30 Widgets tests (Widgets) ended: succeeded after 3 min`),
+says on standard error why it returned and how to wait for the next change, and exits 0.
+
+**Whose items.** By default the call covers the caller's own jobs, turns, loans and simulator waits: those whose
+waiting process (`xq run`, `xq take`, `xq sim take`, or the MCP server) runs under the caller's process. For the MCP
+tool and for `xq wait --admit`, that process is the first one above it that is not a shell (nor `nice`, `env` and the
+like): the agent's process for an agent, which also started the agent's shells; the terminal's `login` (one tab) or
+tmux for a person. `xq wait --admit --owner <pid>` names it, and `--all` (the tool's `all: true`) covers everyone's.
+Subagents that share one agent process are not told apart. An `xq run` started with `&` or `nohup` from a shell that
+has exited is handed to launchd, so nothing tells whose it is: it is listed apart, as `owner unknown`, to every caller.
+Start background work through the agent's own way of running commands in the background instead (in Claude Code,
+`run_in_background`), which keeps the shell.
+
+The call reads only the state file every 2 seconds. It looks at the processes (`ps`) and, when someone waits for a
+simulator, the simulators, only when the queue changed, and every 30 seconds otherwise, so many waiting agents cost
+little. On a very busy Mac `ps` can take a long time; a look never runs past the call's deadline (by more than a
+second or two). If `ps` or `simctl` has not answered by then, the call returns at the deadline saying
+`Not known what waits for an admit: ps or simctl gave no answer before the deadline.` (JSON: `"late": true`), with
+the cursor it was given, so the next call starts where this one did.
+
 If nobody answers, the job waits forever. To wait only for a while, set `agentTimeoutSeconds` in the config. After
 that many seconds without an admit or a hold, the built-in `cores` rule decides for that job. The time counts from
 when the job first waited for an agent, and starts again after `xq release`. Meanwhile the message ends with the
@@ -193,7 +257,9 @@ simulators boot without another one.
 While it waits, `xq sim take` prints
 `#13 by hand in MyApp: waiting for iPhone 17e (place 1 of 1): booting it waits for room: waiting for an agent to admit it (xq admit 13, or the MCP tool admit)`,
 `sim_take` answers with the same reason (its `blocker.kind` is the room reason's kind, such as `awaitingAgent` or
-`resources`), and `xq status`, `sim_list` and the menu bar show it under the simulator. An admit lets it boot
+`resources`), and `xq status`, `sim_list` and the menu bar show it under the simulator. Under the `agent` policy, such
+a wait is listed in `Waiting for an admit: ...` and reported by `wait_for_admit` and `xq wait --admit` (see
+[Knowing what waits for an admit](#knowing-what-waits-for-an-admit)). An admit lets it boot
 without the check: `xq admit 13`, the MCP tool `admit` with `job: 13`, or the menu bar's **Admit** next to the wait.
 As for a job, the admit is refused while the simulator is lent or someone waits for it first.
 
@@ -230,6 +296,9 @@ waiting `xq run` prints the reason. The commands name the job and its place in t
 `held #12 MyApp tests: <reason> (place 1 of 2)`, `released #12 MyApp tests: the policy decides again (place 1 of 2)`
 and `moved #12 MyApp tests to the front of the queue (place 1 of 3)`. The menu bar shows an **Admit** button on the
 first waiting job when it waits for room or is held. `xq history` records `(admitted)` after the policy of a job that was admitted.
+
+Under the `agent` policy, a hold takes a job out of what waits for an admit (it waits for the hold instead), and a
+release puts it back: `wait_for_admit` and `xq wait --admit` then report it as new.
 
 ## Comparing policies
 

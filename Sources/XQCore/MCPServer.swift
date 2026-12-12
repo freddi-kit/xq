@@ -20,7 +20,8 @@ public enum XQMCP {
         tool once before your first build or test, then start with the status tool. Use explain to see why a job \
         waits. admit, hold, release, front and cancel change the queue for everyone on this Mac, and policy_use and \
         config_use change the settings for everyone: use them with care, and only for jobs you were asked to manage. \
-        Under the agent policy, every job beyond `slots` waits until you (or a person) admit it.
+        Under the agent policy, every job beyond `slots` waits until you (or a person) admit it: wait_for_admit \
+        tells you when something of yours waits for an admit or something changes, and you decide.
         """
 
     /// Who made a change, as shown in xq status and the log
@@ -93,6 +94,7 @@ public enum XQMCP {
                 "simulatorsAsOf": ["type": "string", "format": "date-time", "description": """
                     Set when the simulators are the last list xq kept, not one made just now: when that list was made.
                     """],
+                "waitingForAdmit": list("Under the agent policy: what waits for an admit. Left out under another policy."),
             ],
             "required": ["schema", "version", "taken", "policy", "config", "slots", "slotText", "room", "policyAnswer", "machine",
                          "counts", "running", "waiting", "simulatorWaits", "outside", "recent", "late"],
@@ -111,7 +113,9 @@ public enum XQMCP {
             xcodebuild running outside xq, simulators and who has them, and recent jobs. `counts` has how many run \
             and wait: `waiting` is jobs plus simulator waits. A job that uses a simulator loan (`xq sim take`, \
             sim_take) lists it in its `loans`, and the loan names the job in `usedBy`: the two are one piece of \
-            work, counted once, so `counts.running` is the number of builds and tests under way. Read this first. \
+            work, counted once, so `counts.running` is the number of builds and tests under way. Under the agent \
+            policy, it starts with what waits for an admit (`waitingForAdmit`). All of it covers everyone's items, \
+            not only yours (wait_for_admit tells yours apart). Read this first. \
             The structured content is the JSON of `xq status --json` (its field names are stable; `schema` says \
             which shape it is), so read fields from it rather than from the text. It answers within a few seconds, \
             however busy the Mac is: what gave no answer in time (the CPU sample, ps, simctl, a policy script) is \
@@ -140,6 +144,7 @@ public enum XQMCP {
             estimate, running jobs, programs outside xq, slots, config). Without `job`, explains the head of the queue.
             """,
              inputSchema: schema(["job": job]), annotations: readOnly),
+        waitForAdmitTool,
         Tool(name: "history", description: "Finished jobs, newest last: result, how long they took, CPU and memory, and the policy that let them in.",
              inputSchema: schema(["count": ["type": "integer", "description": "How many. Default 20."]]), annotations: readOnly),
         Tool(name: "admit", description: """
@@ -148,7 +153,7 @@ public enum XQMCP {
             and xq still never overlaps jobs that write the same DerivedData, never lends a simulator twice, and \
             keeps --solo jobs alone. Refused while one of the job's simulators is lent to someone else (admit it \
             once the simulator is free). Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
-            to start. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
+            to start, and wait_for_admit tells you when one of yours waits for it. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
             sim take): it may then boot the simulator without the room check, which under the agent policy it needs \
             to boot one beyond `slots`.
             """,
@@ -258,6 +263,8 @@ public enum XQMCP {
             return try await explain(job: id, state: state, procs: procs, config: Store.config(), resources: machine)
         case "history":
             return history(Store.readState(), count: max(1, a.int("count") ?? 20))
+        case "wait_for_admit":
+            return try await waitForAdmit(a)
         case "admit":
             let id = try a.job()
             if Store.readState().simWaits.contains(where: { $0.id == id }) {
@@ -368,9 +375,12 @@ public enum XQMCP {
         var report = StatusReport(snap, history: history, now: now)
         report.installedVersion = installed ?? XQVersion.current
         report.restartNeeded = installed != nil
+        // Under the agent policy, what waits for an admit comes first
+        let admit = AdmitWaits.line(snap, now: now).map { $0 + "\n" } ?? ""
         let version = "xq \(XQVersion.current) (MCP server)"
             + (installed.map { ", but xq was reinstalled since it started (now \($0)): restart the MCP server" } ?? "")
-        return Answer(text: version + "\n" + Format.report(snap, history: history), json: StatusReport.object(report))
+        return Answer(text: admit + version + "\n" + Format.report(snap, history: history, admitLine: false),
+                      json: StatusReport.object(report))
     }
 
     /// Why a job waits (nil: the head of the queue, or an ordinary job to come when nothing waits)

@@ -51,6 +51,9 @@ public struct StatusReport: Codable, Equatable, Sendable {
     /// Set when simulators is the last list xq kept (simctl gave no answer in time, or xq status --fast), not one made
     /// just now: when that list was made
     public var simulatorsAsOf: Date?
+    /// Under the agent policy, what waits for an admit (AdmitWaits.items: the head of the queue, and simulator boots
+    /// for loans), in number order. Left out under another policy, where nothing waits for one
+    public var waitingForAdmit: [AdmitWait]?
 
     /// The shape of the JSON of xq status --json, xq history --json, xq sim list --json and the MCP tools status,
     /// history and sim_list
@@ -81,9 +84,41 @@ public struct StatusReport: Codable, Equatable, Sendable {
         recent = st.history.suffix(max(0, history)).reversed().map(DoneInfo.init)
         late = snap.late.map(\.rawValue).sorted()
         simulatorsAsOf = snap.simsAsOf
+        if Policy.byAgent(snap.config) { waitingForAdmit = snap.admitWaits.map { AdmitWait($0, now: now) } }
     }
 
     // MARK: Parts
+
+    /// One thing that waits for an admit (AdmitWaits.Item), as wait_for_admit lists it
+    public struct AdmitWait: Codable, Equatable, Sendable {
+        public var id: Int
+        /// "job", "turn" or "boot" (the boot of a shut-down simulator for a loan)
+        public var kind: String
+        public var label: String
+        /// A job's or a turn's project
+        public var project: String?
+        /// The simulator a boot is for
+        public var simulator: String?
+        /// Since when it waits for an admit
+        public var since: Date
+        public var seconds: Int
+        /// Seconds until the built-in rule decides instead (agentTimeoutSeconds), if set
+        public var builtinRuleInSeconds: Int?
+        /// As the line `Waiting for an admit:` says it
+        public var text: String
+
+        public init(_ i: AdmitWaits.Item, now: Date = Date()) {
+            id = i.id
+            kind = i.kind.rawValue
+            label = i.label
+            project = i.project
+            simulator = i.simulator
+            since = i.since
+            seconds = max(0, Int(now.timeIntervalSince(i.since)))
+            builtinRuleInSeconds = i.left
+            text = i.text(now: now)
+        }
+    }
 
     public struct Room: Codable, Equatable, Sendable {
         public var fits: Bool
