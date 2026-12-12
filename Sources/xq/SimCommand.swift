@@ -107,6 +107,7 @@ struct SimCommand: AsyncParsableCommand {
             runner.withdraw = { _ = try? Lending.cancel(current.id, by: "Ctrl-C") }
             runner.install()
             var last = ""
+            var reminder = AdmitWaits.Reminder()
             let start = Date()
             var lease: Lease?
             while lease == nil {
@@ -143,6 +144,9 @@ struct SimCommand: AsyncParsableCommand {
                         say("#\(w.id) \(lab): waiting for \(sim.name) (place \(place.place) of \(place.of)): \(why)")
                         last = why
                     }
+                    // While booting it waits for an admit, say so again every few minutes
+                    let forAdmit = if case .room(.awaitingAgent) = step { true } else { false }
+                    if let line = reminder.look(waits: forAdmit, id: w.id, label: lab) { say(line) }
                     try? await Task.sleep(for: .seconds(2))
                 }
             }

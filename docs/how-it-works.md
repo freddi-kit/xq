@@ -441,6 +441,7 @@ old rules. The tool `status` shows the server's version.
 | `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON |
 | `guide` | none | How to work through xq, in Markdown, the same as `xq guide`. The server's instructions ask agents to read it before their first build or test |
 | `explain` | `job` (default: the first waiting job) | Why the job waits now, what it would wait for at the head of the queue, the policy's and the built-in rule's answers, and the `ctx` |
+| `wait_for_admit` | `wait` (seconds, 0 to 600, default 60), `cursor` (from the last answer), `all` (default false) | Under the `agent` policy, waits until something of the agent's waits for an admit, or until, while something does, a job or turn ends or a simulator is given back, or until `wait` passes. Answers with what waits for an admit (`waitingForAdmit`), what else of the agent's waits (`waitingForOther`), what changed (`changes`), why it returned (`reason`: `waits`, `changed`, `deadline`, or `policy` under another policy) and the `cursor` for the next call. The same as `xq wait --admit` (see [Knowing what waits for an admit](policies.md#knowing-what-waits-for-an-admit)) |
 | `history` | `count` (default 20) | Finished jobs |
 | `admit` | `job`, `reason` | Let the job skip the room check (see [Admit and hold](policies.md#admit-and-hold)) |
 | `hold` | `job`, `reason` (required) | Keep the job waiting with this reason |
@@ -455,6 +456,12 @@ old rules. The tool `status` shows the server's version.
 | `sim_limit` | `max` (0 for no limit) | `maxBootedSimulators` and how many simulators are booted now. With `max`, sets it for everyone, but only under the `agent` policy; under another policy it is refused, and the person sets it in the menu bar or the config |
 | `policy_list`, `policy_use` | `name` | List policies, and choose one in your config file in use, like `xq policy use` |
 | `config_list`, `config_use` | `name` | List config files, and switch to one, like `xq config use` |
+
+Under the `agent` policy, the text of `status` starts with what waits for an admit
+(`Waiting for an admit: #31 MyApp sample build (2 min)`), before the server's version, and its JSON has the same items
+in `waitingForAdmit` (`id`, `kind`: `job`, `turn` or `boot`, `label`, `project` or `simulator`, `since`, `seconds`).
+The tool `wait_for_admit` blocks for up to `wait` seconds; Claude Code moves an MCP call that runs longer than 2
+minutes to the background and hands over its result when it ends, so a long `wait` does not stop the agent.
 
 Decisions made through MCP are shown as `(MCP)`, for example `admitted (MCP): small job`. In the JSON of `status`, a
 job with a command has the pid of its `xq run` in `xqRunPid`. A take has `"take": true`, its time limit in `until`,

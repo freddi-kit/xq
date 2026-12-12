@@ -20,7 +20,8 @@ public enum XQMCP {
         tool once before your first build or test, then start with the status tool. Use explain to see why a job \
         waits. admit, hold, release, front and cancel change the queue for everyone on this Mac, and policy_use and \
         config_use change the settings for everyone: use them with care, and only for jobs you were asked to manage. \
-        Under the agent policy, every job beyond `slots` waits until you (or a person) admit it.
+        Under the agent policy, every job beyond `slots` waits until you (or a person) admit it: wait_for_admit \
+        tells you when something of yours waits for an admit or something changes, and you decide.
         """
 
     /// Who made a change, as shown in xq status and the log
@@ -72,7 +73,7 @@ public enum XQMCP {
             What xq is doing now, the same as `xq status`: the machine (CPU, memory, pressure, heat), the slots and \
             whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
             admit or hold, programs such as xcodebuild running outside xq, simulators and who has them, and recent \
-            jobs. Read this first.
+            jobs. Under the agent policy, it starts with what waits for an admit. Read this first.
             """,
              inputSchema: schema([
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
@@ -91,6 +92,7 @@ public enum XQMCP {
             estimate, running jobs, programs outside xq, slots, config). Without `job`, explains the head of the queue.
             """,
              inputSchema: schema(["job": job]), annotations: readOnly),
+        waitForAdmitTool,
         Tool(name: "history", description: "Finished jobs, newest last: result, how long they took, CPU and memory, and the policy that let them in.",
              inputSchema: schema(["count": ["type": "integer", "description": "How many. Default 20."]]), annotations: readOnly),
         Tool(name: "admit", description: """
@@ -99,7 +101,7 @@ public enum XQMCP {
             and xq still never overlaps jobs that write the same DerivedData, never lends a simulator twice, and \
             keeps --solo jobs alone. Refused while one of the job's simulators is lent to someone else (admit it \
             once the simulator is free). Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
-            to start. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
+            to start, and wait_for_admit tells you when one of yours waits for it. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
             sim take): it may then boot the simulator without the room check, which under the agent policy it needs \
             to boot one beyond `slots`.
             """,
@@ -209,6 +211,8 @@ public enum XQMCP {
             return try await explain(job: id, state: state, procs: procs, config: Store.config(), resources: machine)
         case "history":
             return history(Store.readState(), count: max(1, a.int("count") ?? 20))
+        case "wait_for_admit":
+            return try await waitForAdmit(a)
         case "admit":
             let id = try a.job()
             if Store.readState().simWaits.contains(where: { $0.id == id }) {
@@ -347,9 +351,12 @@ public enum XQMCP {
             "recent": st.history.suffix(history).reversed().map(doneJSON),
         ]
         if !snap.sims.isEmpty { json["simulators"] = snap.notableSims.map { simJSON($0, in: snap) } }
+        // Under the agent policy, what waits for an admit comes first
+        if Policy.byAgent(snap.config) { json["waitingForAdmit"] = snap.admitWaits.map { $0.json(now: now) } }
+        let admit = AdmitWaits.line(snap, now: now).map { $0 + "\n" } ?? ""
         let version = "xq \(XQVersion.current) (MCP server)"
             + (installed.map { ", but xq was reinstalled since it started (now \($0)): restart the MCP server" } ?? "")
-        return Answer(text: version + "\n" + Format.report(snap, history: history), json: json)
+        return Answer(text: admit + version + "\n" + Format.report(snap, history: history, admitLine: false), json: json)
     }
 
     /// Why a job waits (nil: the head of the queue, or an ordinary job to come when nothing waits)

@@ -75,6 +75,8 @@ test uses a scratch `XQ_HOME` and fake simulators:
   `state` in the file. `simctl` never runs. The file is locked (`<file>.lock`), since several xq processes may use
   it at once. Only debug builds (`swift build`, `swift test`) read it: the code is inside `#if DEBUG`, so release
   builds ignore it. It is not a user setting, so it is documented only here.
+- `XQ_REMINDER_SECONDS`, in debug builds only, sets how often a waiting `xq run`, `xq take` or `xq sim take` repeats
+  that it waits for an admit (3 minutes otherwise), so that a test does not wait that long.
 
 ## Layout
 

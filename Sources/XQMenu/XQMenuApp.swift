@@ -520,6 +520,7 @@ struct MenuContent: View {
                     .font(.callout.monospacedDigit().weight(.medium))
                     .foregroundStyle(running ? tint : .secondary)
             }
+            if !running, snap.admitWaits.contains(where: { $0.id == j.id }) { NeedsAdmit() }
             if !running, let d = j.decision {
                 Label(d.text, systemImage: d.kind == .admit ? "checkmark.circle.fill" : "pause.circle.fill")
                     .font(.caption.weight(.medium))
@@ -544,6 +545,7 @@ struct MenuContent: View {
                 Spacer(minLength: 6)
                 Elapsed(since: w.since).font(.callout.monospacedDigit().weight(.medium)).foregroundStyle(.secondary)
             }
+            if snap.admitWaits.contains(where: { $0.id == w.id }) { NeedsAdmit() }
             if let d = w.decision {
                 Label(d.text, systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(Tint.ok).fixedSize(horizontal: false, vertical: true)
@@ -720,6 +722,12 @@ struct Header: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("xq").font(.headline)
                 Text(summary(running: running, waiting: waiting)).font(.caption).opacity(0.9)
+                // Under the agent policy: how many wait for an admit (someone has to act)
+                let admits = snap.admitWaits.count
+                if admits > 0 {
+                    Label("\(admits) \(admits == 1 ? "needs" : "need") an admit", systemImage: "hand.raised.fill")
+                        .font(.caption.weight(.bold))
+                }
             }
             Spacer(minLength: 8)
             let room = snap.room
@@ -859,6 +867,19 @@ struct Card<Content: View>: View {
             .overlay(alignment: .leading) {
                 UnevenRoundedRectangle(topLeadingRadius: 9, bottomLeadingRadius: 9).fill(tint).frame(width: 4)
             }
+    }
+}
+
+/// The mark of a job, a turn or a simulator boot that waits for an admit (AdmitWaits): only the admit stops it
+struct NeedsAdmit: View {
+    var body: some View {
+        Label("Needs an admit", systemImage: "hand.raised.fill")
+            .font(.caption.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Tint.waiting))
+            .fixedSize()
     }
 }
 
