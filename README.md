@@ -151,7 +151,7 @@ and says why (see
 | `xq take [--label L] [--sim <simulator>] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Wait for a turn and hold it, and the simulators (`--sim all` for every one, none booted), without a command. Prints the job number (see [below](#working-in-xcode)). `--no-wait` fails at once if the turn cannot start now |
 | `xq give [N] [--force]` | Give back your own turn taken with `xq take` (default: the one held by this shell). `--force` for someone else's |
 | `xq guide` | How an agent (or you) should work through xq, in Markdown; the MCP tool `guide` returns the same |
-| `xq status` (`st`) `[--fast]` | Running and waiting jobs, the machine, simulators, recent jobs. Answers within a few seconds however busy the Mac is (see [Debugging](docs/how-it-works.md#a-status-on-a-very-busy-mac)). `--fast` skips the CPU sample, `simctl` and the policy script, and shows the last list of simulators |
+| `xq status` (`st`) `[--fast]` | Running and waiting jobs, the machine (the CPU now and over the last minute), simulators, recent jobs. Answers within a few seconds however busy the Mac is (see [Debugging](docs/how-it-works.md#a-status-on-a-very-busy-mac)). `--fast` skips the CPU sample, `simctl` and the policy script, and shows the last list of simulators |
 | `xq wait [N]` | Wait until everything is done, including `xcodebuild` outside xq (simulator loans do not count), or until job, turn or simulator wait or loan N ends. Inside a job or a turn, give the number of another job (it fails at once otherwise) |
 | `xq cancel N [--kill]` | Stop a running job or withdraw a waiting one (only your own, please). A turn is taken back without a signal |
 | `xq front N` | Move a waiting job to the front of the queue |

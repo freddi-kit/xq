@@ -88,7 +88,7 @@ public enum Lending {
     /// booted. A policy script is asked about booting it before taking the lock, so a slow one never blocks anyone
     /// else. Returns why the script failed too, if it did (the built-in rule decides then)
     public static func look(_ id: Int) async throws -> (step: Step, policyError: String?) {
-        async let measuring = Resources.measured()
+        async let measuring = Resources.sampled()
         async let listing = Sims.list()
         let procs = await ProcTable.current()
         let machine = await measuring

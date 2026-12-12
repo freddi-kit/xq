@@ -112,7 +112,13 @@ lists the scripts in `~/.xq/policies/` and the bundled ones, but not the scripts
 |---|---|
 | `machine.cores` | Number of CPU cores |
 | `machine.load1` | One-minute load average. It is inflated by idle simulator processes, so prefer `busyCores` or `usage` |
-| `machine.busyCores` | Cores in use by the whole Mac, measured over 0.5 s |
+| `machine.busyCores` | Cores in use by the whole Mac, measured over 0.5 s just now |
+| `machine.busyCoresAvg`, `machine.busyCoresPeak` | Cores in use on average and at the peak over the last minute of samples, this one included (see [The CPU over the last minute](how-it-works.md#the-cpu-over-the-last-minute)). `null` when the CPU was not sampled |
+| `machine.cpuSamples`, `machine.cpuSeconds` | How many samples that is, and how far back they reach (seconds). `cpuSamples` is 1 when no other xq sampled the CPU in the last minute: the average is then this sample alone |
+| `machine.cpuNearFull` | `true` when the samples reach back at least 40 s and their average is at least 90 % of the cores |
+| `machine.efficiencyCores` | Number of efficiency cores (Apple silicon), `null` on a Mac with one kind of core |
+| `machine.busyEfficiencyCores`, `machine.busyEfficiencyAvg` | Efficiency cores in use just now and on average over the last minute, `null` without efficiency cores |
+| `machine.efficiencyFull` | `true` when the efficiency cores have been near full over the last minute (as `cpuNearFull`) |
 | `machine.availableGB`, `machine.totalGB` | Memory that can be used right away, and total memory |
 | `machine.thermal` | 0 nominal, 1 fair, 2 serious, 3 critical |
 | `machine.memoryPressure` | 1 normal, 2 warning, 4 critical |

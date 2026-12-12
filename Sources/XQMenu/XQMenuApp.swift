@@ -92,6 +92,8 @@ final class MenuModel {
     private var lastRefresh = Date.distantPast
     private var lastSims = Date.distantPast
     @ObservationIgnored private var timer: Timer?
+    /// The CPU time at the last refresh while the menu was closed: the next one records the sample since then
+    @ObservationIgnored private var cpuReading: CPUHistory.Reading?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     /// A one-off snapshot (for --render; no timer)
@@ -157,8 +159,13 @@ final class MenuModel {
         let withSims = Date().timeIntervalSince(lastSims) > (full ? 15 : 60)
         if withSims { lastSims = Date() }
         let previous = snap?.sims ?? []
+        let reading = cpuReading
         Task.detached(priority: .utility) {
             let start = Date()
+            // A light refresh takes no CPU sample of its own: it adds one to the last minute of samples (CPUHistory)
+            // from the CPU time used since the last one, so that xq status has samples while nothing else measures.
+            // A full refresh samples the CPU, and that sample is kept
+            let nextReading = full ? CPUHistory.Reading.now() : CPUHistory.note(since: reading)
             var s = await Snapshot.take(sims: withSims, previousSims: previous, light: !full)
             // Shut down unused simulators (idleShutdownMinutes in the config; xq boots them again when borrowed)
             var stopped = 0
@@ -188,6 +195,7 @@ final class MenuModel {
                     if old.late.contains(.simulators) { s.late.insert(.simulators) }
                 }
                 self.snap = s
+                self.cpuReading = nextReading
                 if let choices { self.policies = choices }
                 if let configs { self.configs = configs }
                 self.policy = policy
@@ -783,6 +791,9 @@ struct MachinePanel: View {
             HStack(spacing: 6) {
                 StatusDot(text: "Memory \(Resources.pressureWord(r.memoryPressure))", tint: r.memoryPressure >= 4 ? Tint.bad : r.memoryPressure >= 2 ? Tint.waiting : Tint.ok)
                 StatusDot(text: "Thermal \(Resources.thermalWord(r.thermal))", tint: r.thermal >= 2 ? Tint.bad : r.thermal == 1 ? Tint.waiting : Tint.ok)
+                // Facts about the last minute of CPU samples (the full lines are in xq status)
+                if r.cpuNearFull { StatusDot(text: "CPU full", tint: Tint.bad) }
+                if r.efficiencyFull { StatusDot(text: "E-cores full", tint: Tint.waiting) }
                 Spacer(minLength: 0)
             }
             let room = snap.room

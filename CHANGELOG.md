@@ -18,6 +18,17 @@ All notable changes to this project are listed here. The format follows
   kernel keeps current, rather than a summary it refreshes only now and then.
 
 ### Added
+- **The CPU over the last minute** (#26). One 0.5 s sample swings a lot on a busy Mac, and could look low while the
+  Mac was saturated. `xq status` and the MCP tool `explain` now show the average and the peak over the last minute
+  next to it (`CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min)`), and a plain
+  warning when it has stayed near full: `warning: CPU near full for the last minute`, with the load average as
+  context only. On Apple silicon they also say `E-cores full for the last minute` when the efficiency cores have
+  been near full, which the whole-Mac figure hides. Every xq that samples the CPU, and the menu bar app at each
+  refresh, adds to `cpu-samples.json` in the state folder. The MCP tool `status` and `ctx.machine` (policy scripts,
+  `explain`) gain `busyCoresAvg`, `busyCoresPeak`, `cpuSamples`, `cpuSeconds`, `cpuNearFull`, `efficiencyCores`,
+  `busyEfficiencyCores`, `busyEfficiencyAvg` and `efficiencyFull`. The built-in policies still decide by the sample
+  taken at that moment, and still leave the load average out. See
+  [The CPU over the last minute](docs/how-it-works.md#the-cpu-over-the-last-minute).
 - `xq status --fast` and `fast` of the MCP tool `status`: no CPU sample, `simctl` or policy script; the last list of
   simulators is shown with its age.
 - The MCP tools `status` and `sim_list` name what gave no answer in time in `late`, and the age of the kept list of

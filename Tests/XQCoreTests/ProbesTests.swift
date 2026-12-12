@@ -247,7 +247,10 @@ typealias StatusProbes = XQCore.Probes
             #expect(snap.state.jobs.map(\.id) == [1], "the job whose xq run is gone was tidied")
             #expect(snap.resources.busyCores == 3)
             #expect(snap.sims == [Self.pad] && snap.simsAsOf == nil && snap.simsNote == nil)
-            #expect(snap.machineText == Self.measured.text)
+            // The sample joins the last minute of samples (CPUHistory): here it is the only one
+            #expect(snap.resources.minute?.samples == 1)
+            #expect(snap.machineText == "CPU 3.0/10 cores in use (one sample: no others from the last minute), "
+                    + Self.measured.text.replacingOccurrences(of: "CPU 3.0/10 cores in use, ", with: ""))
             let kept = try #require(SimCache.read())
             #expect(kept.sims == [Self.pad] && kept.at >= before.addingTimeInterval(-1))
         }

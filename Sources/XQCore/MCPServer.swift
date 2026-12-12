@@ -69,8 +69,9 @@ public enum XQMCP {
 
     public static let tools: [Tool] = [
         Tool(name: "status", description: """
-            What xq is doing now, the same as `xq status`: the machine (CPU, memory, pressure, heat), the slots and \
-            whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
+            What xq is doing now, the same as `xq status`: the machine (CPU now and over the last minute, memory, \
+            pressure, heat), the slots and whether one more job fits, running jobs, waiting jobs in queue order with \
+            why the first one waits, any \
             admit or hold, programs such as xcodebuild running outside xq, simulators and who has them, and recent \
             jobs. Read this first. It answers within a few seconds, however busy the Mac is: what gave no answer in \
             time (the CPU sample, ps, simctl, a policy script) is named in `late`, and the text says so in its place; \
@@ -94,8 +95,9 @@ public enum XQMCP {
             """, inputSchema: schema(), annotations: readOnly),
         Tool(name: "explain", description: """
             Why a waiting job waits: the rule that stops it now, what it would wait for at the head of the queue, what \
-            the policy in use and the built-in rule say, and the full `ctx` a policy script gets (machine, usage, \
-            estimate, running jobs, programs outside xq, slots, config). Without `job`, explains the head of the queue.
+            the policy in use and the built-in rule say, the machine (CPU now and over the last minute), and the full \
+            `ctx` a policy script gets (machine, usage, estimate, running jobs, programs outside xq, slots, config). \
+            Without `job`, explains the head of the queue.
             """,
              inputSchema: schema(["job": job]), annotations: readOnly),
         Tool(name: "history", description: "Finished jobs, newest last: result, how long they took, CPU and memory, and the policy that let them in.",
@@ -206,7 +208,7 @@ public enum XQMCP {
             return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy())
         case "explain":
             let id = try a.optionalJob()
-            async let measuring = Resources.measured()
+            async let measuring = Resources.sampled()
             let procs = await ProcTable.current()
             let machine = await measuring
             let state = (try? Store.update { s -> State in
@@ -336,7 +338,8 @@ public enum XQMCP {
                 "availableGB": r.availableGB, "totalGB": r.totalGB,
                 "memoryPressure": Resources.pressureWord(r.memoryPressure), "thermal": Resources.thermalWord(r.thermal),
                 "buildCores": snap.buildCores, "ownCores": snap.ownCores, "text": snap.machineText,
-            ] as [String: Any],
+                "notes": snap.resources.cpuNotes,
+            ].merging(Policy.cpuMinute(r), uniquingKeysWith: { a, _ in a }) as [String: Any],
             "version": XQVersion.current,
             "installedVersion": installed ?? XQVersion.current,
             "restartNeeded": installed != nil,
@@ -431,6 +434,10 @@ public enum XQMCP {
             json["waiting"] = 0
             lines.append("nothing is waiting. For a job that comes now:")
         }
+        // What the machine is like, and what the last minute of CPU samples says (facts, not advice)
+        lines.append("machine: " + resources.text)
+        lines.append(contentsOf: resources.cpuNotes)
+        json["machine"] = ["text": resources.text, "notes": resources.cpuNotes] as [String: Any]
         lines.append("policy \(name): " + outcomeText(outcome, config: config))
         lines.append("built-in rule: " + (builtin.map { "wait: \($0.text)" } ?? "one more fits"))
         if let data = try? JSONSerialization.data(withJSONObject: ctx, options: [.prettyPrinted, .sortedKeys]) {
