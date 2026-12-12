@@ -41,6 +41,13 @@ jobs:
       - name: Test
         run: swift test --skip-build --enable-code-coverage
 
+      - name: Crash reports (temporary)
+        if: failure()
+        run: |
+          ls -t ~/Library/Logs/DiagnosticReports/ | head
+          f=$(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -1)
+          [ -n "$f" ] && python3 -c "import json,sys; t=open(sys.argv[1]).read().split('\n',1); d=json.loads(t[1]); print(d.get('exception'), d.get('termination')); ft=d.get('faultingThread',0); imgs=d['usedImages']; [print(fr.get('symbol','?'), imgs[fr['imageIndex']].get('name','?')) for fr in d['threads'][ft]['frames'][:40]]" "$f"
+
       # The table goes to the job summary; the run fails if the total drops below the floor
       - name: Coverage
         run: python3 scripts/coverage.py --min 93
