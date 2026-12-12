@@ -20,6 +20,17 @@ public enum Lending {
         case room(Scheduler.Blocker)
         /// Neither waiting nor lent any more (given up, or the lease was returned or ran out)
         case gone
+
+        /// Why a wait still waits, in the words every place uses (xq status, xq sim take, the menu, the MCP tools):
+        /// a blocker kind as for a job ("simulator" while the simulator is not free or someone goes first), and the
+        /// reason. nil once it is lent or gone
+        public var why: (kind: String, text: String)? {
+            switch self {
+            case .waiting(let why): ("simulator", why)
+            case .room(let b): (b.kind, "booting it waits for room: \(b.text)")
+            case .lent, .gone: nil
+            }
+        }
     }
 
     /// Get in line for sim. waiter: the process that waits and moves it along with step (its exit drops the wait).
@@ -153,4 +164,31 @@ public enum Lending {
     public static func line(for udid: String, in s: State) -> [SimWait] {
         s.simWaits.filter { $0.udid == udid }.sorted { $0.id < $1.id }
     }
+}
+
+// MARK: - Loans and the jobs that use them
+
+extension State {
+    /// The simulator loans without a job (xq sim take, the MCP tool sim_take), in the order they were lent. Not the
+    /// leases of jobs, and not the ones xq holds while it shuts a simulator down
+    public var loans: [Lease] { leases.filter { $0.jobId == nil && !$0.shutdown } }
+
+    /// Whether job uses loan, so that the two are one piece of work (one test run, for example) under two numbers:
+    /// - the job uses it as it is (Job.loans, note simHeld): the loan was the caller's when the job came in;
+    /// - or it was borrowed inside the running job (xq sim take in the job's script, or in the shell that holds a
+    ///   turn), and is kept for it: its owner is the job's xq run, or the turn's owner.
+    /// A loan made after the job came in is not the one the job found, and an agent's turn is owned by a process
+    /// that may run other agents too, so neither counts
+    public func uses(_ job: Job, _ loan: Lease) -> Bool {
+        guard loan.jobId == nil, !loan.shutdown else { return false }
+        if job.loans.contains(loan.udid), loan.since <= job.created { return true }
+        guard job.phase == .running, !job.agentTake, let started = job.started else { return false }
+        return loan.ownerPid == job.wrapperPid && loan.since >= started
+    }
+
+    /// The loans job uses (uses)
+    public func loans(usedBy job: Job) -> [Lease] { loans.filter { uses(job, $0) } }
+
+    /// The jobs that use loan (uses): running ones first, then waiting ones in queue order
+    public func users(of loan: Lease) -> [Job] { (running + waiting).filter { uses($0, loan) } }
 }

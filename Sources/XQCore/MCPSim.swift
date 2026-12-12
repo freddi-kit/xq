@@ -129,11 +129,7 @@ extension XQMCP {
                 guard let w = now.simWaits.first(where: { $0.id == id }) else { continue }
                 let p = Lending.place(of: w, in: now)
                 // Waiting for room to boot it: the same blocker kinds as a job's (an agent may admit it)
-                let (kind, why): (String, String) = switch step {
-                case .room(let b): (b.kind, "booting it waits for room: \(b.text)")
-                case .waiting(let why): ("simulator", why)
-                default: ("simulator", "")
-                }
+                let (kind, why) = step.why ?? ("simulator", "")
                 let admit = if case .room(.awaitingAgent) = step {
                     " If you were asked to manage it, admit it with admit (job: \(id))."
                 } else { "" }

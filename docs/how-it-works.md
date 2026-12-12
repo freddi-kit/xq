@@ -301,7 +301,7 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   In the state file, waits are kept in `simWaits`, a lease has its number in `id`, and `withdrawn` keeps the last 50
   numbers that were withdrawn, so that their `xq sim take` stops. `xq wait 13` waits until wait or lease 13 ends
   (unless that lease is yours: see [Nothing waits for itself](#nothing-waits-for-itself));
-  a plain `xq wait` does not wait for simulator leases, which can last an hour.
+  a plain `xq wait` does not wait for simulator leases, which can last an hour, or for waits to borrow one.
 - **Giving back.** `xq sim give <key>` takes the number `xq sim take` printed (`#13`, or `13`), or the simulator. It
   gives back only your own:
   - a lease with no `--owner`, or whose owner is this shell or a process above it (or is gone):
@@ -360,6 +360,57 @@ process was alive but missing from `ps` (see [Debugging](#debugging)).
   `xq status` and the menu show the time left before each one is shut down: `free, shutdown in 2 min`, or for a loan
   whose job waits, `lent to #7 shots (ends in 50 min), shutdown in 2 min while its job waits`.
 
+## What runs and what waits: one count
+
+`xq status`, the menu bar app (its header, its icon and its section titles) and the MCP tool `status` count the same
+things in the same way. For example, with two jobs running, one job waiting and someone waiting for a simulator:
+
+```
+Running: 2
+  #1 MyApp build (MyApp)  3 min  pid 4711  Xcode 27.0
+      xcodebuild -scheme MyApp build
+  #3 Widgets UI tests (Widgets)  1 min  pid 4802  Xcode 27.0  iPhone 17e (uses loan #2)
+      Tools/uitest.sh
+      note simHeld: iPhone 17e is already yours (lent to #2 Widgets UI sim), so the job uses it as it is
+Waiting: 2 (1 job, 1 simulator)
+  #4 Sketchbook archive (Sketchbook)  waiting 40 sec  Xcode 27.0
+      why: #1 MyApp build (MyApp), #3 Widgets UI tests (Widgets) running (slots: 2)
+  #5 Sketchbook screenshots  waiting 12 sec for iPhone 17e
+      why: lent to #2 Widgets UI sim
+Simulators:
+  iPhone 17e (iOS 27.0) D27A0001  booted, lent to #2 Widgets UI sim (ends in 58 min), used by #3 Widgets UI tests, waiting: #5 Sketchbook screenshots
+```
+
+- **Running** is the number of running jobs and turns: `Running: 2`, or `Running: none`.
+- **Waiting** is everything that waits: the waiting jobs, and the waits to borrow a simulator (`xq sim take`, the MCP
+  tool `sim_take`). When a wait for a simulator is among them, the heading says what the number is made of:
+  `Waiting: 2 (1 job, 1 simulator)`. With jobs only it is `Waiting: 2`, and with nothing `Waiting: none`. The jobs
+  come first, in queue order. The waits for a simulator follow, by number, each with its label, how long it has
+  waited, the simulator, its place when others wait for the same one (`(place 2 of 3)`), why it waits, and its admit
+  if it has one. The reason reads as `xq sim take` and `sim_take` say it: `lent to #2 Widgets UI sim`,
+  `#6 shots waits for it first`, or `booting it waits for room: …`. The simulator's line under **Simulators** still
+  says who waits for it.
+- **A simulator loan and the job that uses it are one piece of work**, even though each has a number. One UI test
+  run is often a loan (the script's `xq sim take`) and a job (its `xq run`). The job's line names the simulator and
+  the loan, `iPhone 17e (uses loan #2)`; the simulator's line names the job, `lent to #2 Widgets UI sim, used by #3
+  Widgets UI tests` (with `(waiting)` after a job that has not started); and the loan is not counted as one more
+  thing. So `Running: 3` means three builds or tests, whatever simulators they borrowed and how. A job uses a loan
+  when:
+  - it uses it as it is (note `simHeld`): the loan was the caller's when the job came in. A loan of the same
+    simulator made later is not that one;
+  - or the loan was borrowed inside the running job, and is kept for it: an `xq sim take` in the job's script, or in
+    the shell that holds a turn. Not for an agent's turn, whose owner may run other agents too.
+
+  A loan that no job uses stands alone under **Simulators**, as before.
+- `xq wait` without a number waits for jobs (and programs outside xq), not for simulators: it says
+  `waiting: #1 MyApp build, 1 job waiting`, and ends even while someone waits to borrow a simulator. `xq wait 5`
+  waits for that one: `#5 Sketchbook screenshots (waiting for iPhone 17e)`, then `(has iPhone 17e)` once it is lent.
+- The menu's header reads `2 running · 2 waiting` and its icon `2+2`, with the same waiting total as its **Waiting**
+  section. There, running also counts one more while anything runs outside xq, which has its own section.
+- The MCP tool `status` has the numbers in `counts`: `running`, `outside`, `waiting` (which is `waitingJobs` plus
+  `waitingSimulators`), `loans` (simulator loans that no job uses) and `loansWithJobs` (those counted with a job).
+  See [The MCP server](#the-mcp-server-xq-mcp).
+
 ## The menu bar app
 
 `xq-menu` shows the same information as `xq status`. `brew services start freddi-kit/xq/xq` starts it now and at login
@@ -370,11 +421,15 @@ only the icon needs data. It then refreshes every 10 s (30 s when idle), skips t
 script, and lists simulators only once a minute for idle shutdown. Running times count up on their own, without
 redrawing the menu.
 
-The header says whether one more job may start now (**Room for one more** or **Next one waits**), with the reason
-under the machine's load. Under the built-in rule, when as many jobs run as `maxSlots` (or the automatic limit)
+The header counts what runs and what waits (`2 running · 2 waiting`), and the icon shows the same numbers (`2+2`).
+Waiting is the jobs plus the waits to borrow a simulator, as the **Waiting** section lists them (see
+[What runs and what waits](#what-runs-and-what-waits-one-count)). The header also says whether one more job may start
+now (**Room for one more** or **Next one waits**), with the reason under the machine's load. Under the built-in rule, when as many jobs run as `maxSlots` (or the automatic limit)
 allows, the reason is `2 of at most 2 jobs at once are running`, and `xq status` says
 `no room for one more: 2 of at most 2 jobs at once are running`. A job that borrowed no simulator because xq could
-not tell which it uses says `sims unknown` on its card.
+not tell which it uses says `sims unknown` on its card. A job that uses a simulator loan shows it on the same card
+(`iPhone 17e · loan #2 Widgets UI sim`), so one test run is one card; the loan's **Return** button stays under
+**Simulators**, where the simulator says `lent to #2 Widgets UI sim, used by #3 Widgets UI tests`.
 
 Each job has a **Stop** button (running jobs) or a **Cancel** button (waiting jobs). It asks first: **Stop now** (or
 **Cancel now**) sends `SIGTERM` to the job's `xq run`, like `xq cancel`, and **Keep** leaves the job alone. **Stop**
@@ -438,7 +493,7 @@ old rules. The tool `status` shows the server's version.
 
 | Tool | Input | What it does |
 |---|---|---|
-| `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON |
+| `status` | `simulators` (default true), `history` (default 5) | What `xq status` shows, as text and as JSON. `counts` has how many run and wait (`running`, `outside`, `waiting` = `waitingJobs` + `waitingSimulators`, `loans`, `loansWithJobs`). `waiting` lists the waiting jobs, and `simulatorWaits` the waits to borrow a simulator: `{id, label, since, waitedSeconds, simulator: {name, udid}, position, blocker: {kind, text, admitWouldHelp}}`, with the blocker as `sim_take` gives it, plus `admitted` and `agent` when they apply. A job that uses a simulator loan has `loans` (`[{id, label, name, udid}]`), and that simulator's `lease` has `usedBy` (the job numbers): the two are one piece of work (see [What runs and what waits](#what-runs-and-what-waits-one-count)) |
 | `guide` | none | How to work through xq, in Markdown, the same as `xq guide`. The server's instructions ask agents to read it before their first build or test |
 | `explain` | `job` (default: the first waiting job) | Why the job waits now, what it would wait for at the head of the queue, the policy's and the built-in rule's answers, and the `ctx` |
 | `history` | `count` (default 20) | Finished jobs |
@@ -464,8 +519,11 @@ process that waits for it, `xq take` or the MCP server); one made with the MCP t
 (`[{kind, text}]`, such as `{kind: "simUnknown", text}`; see [Simulators](#simulators)), and a job or take with
 `--sim all` has `allSimulators: true`. A simulator's `lease` has `id` (the
 number of an `xq sim take` or `sim_take`), `job` (the job that borrowed it with `--sim`), and `agent: true` when it was
-borrowed with `sim_take`; `waiting` lists who waits for it (`id`, `label`, `since`, `blocker` with `kind` and `text`
-unless it is lent at its next check, and `admitted: true` once admitted). `xq status` and `xq sim list`
+borrowed with `sim_take`, and `usedBy` (job numbers) when jobs use the loan; `waiting` lists who waits for it, each
+shaped as in `simulatorWaits` of `status` (`id`, `label`, `since`, `position`, `blocker` with `kind`, `text` and
+`admitWouldHelp` unless it is lent at its next check, and `admitted: true` once admitted). The blocker's text is
+the one `sim_take` gives: a wait for room to boot the simulator reads `booting it waits for room: …`, with the kind
+of a job's blocker (`awaitingAgent`, `booted`, `resources` and so on). `xq status` and `xq sim list`
 show the same as `lent to #8 Sketchbook recording (ends in 42 min)` and
 `waiting: #9 MyApp UI tests, #11 Widgets screenshots`, and a wait that waits for room to boot the simulator with its
 reason: `waiting: #9 shots (booting it waits for room: waiting for an agent to admit it (xq admit 9, or the MCP tool admit))`. Simulators that someone waits for are always shown.

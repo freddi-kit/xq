@@ -24,6 +24,9 @@ In short:
 - When `take` or `sim_take` answers that it still waits, that is not an error: call it again with `job: <number>`.
   Under the agent policy, booting a shut-down simulator beyond `slots` waits for an admit (`blocker.kind` is
   `awaitingAgent`): you may admit your own wait with `admit` once `explain` or `status` shows the Mac has room.
+- When you read `status`, count pieces of work, not numbers. A simulator loan and the job that uses it are one
+  (`uses loan #<number>` on the job, `used by #<number>` on the simulator), and `Waiting` counts the jobs plus the
+  waits to borrow a simulator.
 - Change only your own jobs and waits. `admit`, `hold`, `release`, `front` and `cancel` act on everyone's queue: use
   them on others only when the person you work for asks. `policy_use`, `config_use` and `sim_limit` (the most
   simulators booted at once) change settings for everyone: only when asked, or for `sim_limit` when the Mac is

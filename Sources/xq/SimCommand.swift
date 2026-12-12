@@ -129,11 +129,7 @@ struct SimCommand: AsyncParsableCommand {
                     say("#\(old) lost its place in the line for \(sim.name) (an older xq rewrote the state); waiting again as #\(w.id)")
                     last = ""
                 case .waiting, .room:
-                    let why = switch step {
-                    case .room(let b): "booting it waits for room: \(b.text)"
-                    case .waiting(let why): why
-                    default: ""
-                    }
+                    let why = step.why?.text ?? ""
                     if noWait {
                         _ = try? Lending.cancel(w.id, by: "--no-wait")
                         fail("\(sim.name) cannot be lent now: \(why)", code: 1)

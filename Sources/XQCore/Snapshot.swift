@@ -96,22 +96,65 @@ public struct Snapshot: Sendable {
                         occupied: state.running.count + procs.roots(of: foreign).count, simWaitSteps: simWaitSteps)
     }
 
-    /// Why wait w waits, for people: nil when it is lent at its next check
-    public func simWaitText(_ w: SimWait) -> String? {
-        switch simWaitSteps[w.id] {
-        case .waiting(let why)?: why
-        case .room(let b)?: "booting it waits for room: \(b.text)"
-        default: nil
-        }
-    }
+    /// Why wait w waits, for people (Lending.Step.why): nil when it is lent at its next check
+    public func simWaitText(_ w: SimWait) -> String? { simWaitSteps[w.id]?.why?.text }
 
     /// Whether wait w waits only for room to boot its simulator, which an admit would skip (the menu's Admit)
     public func simWaitNeedsRoom(_ w: SimWait) -> Bool {
         if case .room? = simWaitSteps[w.id] { true } else { false }
     }
 
-    /// Nothing is running or waiting
+    /// No job runs or waits, and nothing runs outside xq. Waits to borrow a simulator and loans do not count here
+    /// (xq wait and xq sim tidy go by this); counts has them
     public var idle: Bool { state.jobs.isEmpty && foreign.isEmpty }
+
+    /// How many things run and wait: one set of numbers for xq status, the menu bar (its header, icon and section
+    /// titles) and the MCP tool status. A simulator loan that a job uses (State.uses) is part of that job, not one
+    /// more thing, so `running` is the number of pieces of work under way
+    public struct Counts: Codable, Equatable, Sendable {
+        /// Running jobs and turns
+        public var running = 0
+        /// Programs running outside xq, as they are listed (a script and its subshells are one)
+        public var outside = 0
+        /// Everything that waits: waitingJobs + waitingSimulators
+        public var waiting = 0
+        /// Waiting jobs and turns
+        public var waitingJobs = 0
+        /// Waits to borrow a simulator (xq sim take, the MCP tool sim_take)
+        public var waitingSimulators = 0
+        /// Simulator loans without a job that no job uses: each is someone's work of its own
+        public var loans = 0
+        /// Simulator loans that a job uses: counted with that job
+        public var loansWithJobs = 0
+
+        public init() {}
+
+        /// What the menu bar counts as running: the jobs, and one more while anything runs outside xq
+        public var busy: Int { running + (outside > 0 ? 1 : 0) }
+    }
+
+    public var counts: Counts {
+        var c = Counts()
+        c.running = state.running.count
+        c.outside = ProcTable.collapsed(foreign).count
+        c.waitingJobs = state.waiting.count
+        c.waitingSimulators = state.simWaits.count
+        c.waiting = c.waitingJobs + c.waitingSimulators
+        let loans = state.loans
+        c.loansWithJobs = loans.filter { !users(of: $0).isEmpty }.count
+        c.loans = loans.count - c.loansWithJobs
+        return c
+    }
+
+    /// The waits to borrow a simulator, in the order they are listed under Waiting, after the jobs: by number (who
+    /// came first). Each simulator has its own line, so this is not an order of service
+    public var simWaits: [SimWait] { state.simWaits.sorted { $0.id < $1.id } }
+
+    /// The simulator loans job uses, shown with it (State.uses)
+    public func loans(of job: Job) -> [Lease] { state.loans(usedBy: job) }
+
+    /// The jobs that use a simulator loan, shown with it (State.uses)
+    public func users(of loan: Lease) -> [Job] { state.users(of: loan) }
 
     /// Simulators worth showing: booted, leased or waited for, in use outside xq, or named in the settings
     public var notableSims: [Sim] {
@@ -263,12 +306,57 @@ public enum Format {
         return max(0, Int(Double(snap.config.idleShutdownMinutes) * 60 - Date().timeIntervalSince(since)))
     }
 
+    /// After "Waiting:": everything that waits, and what it is made of once a wait for a simulator is among it
+    /// ("2 (1 job, 1 simulator)"). "none" when nothing waits
+    public static func waiting(_ c: Snapshot.Counts) -> String {
+        guard c.waiting > 0 else { return "none" }
+        guard c.waitingSimulators > 0 else { return "\(c.waiting)" }
+        let parts = [plural(c.waitingJobs, "job"), plural(c.waitingSimulators, "simulator")].compactMap { $0 }
+        return "\(c.waiting) (\(parts.joined(separator: ", ")))"
+    }
+
+    /// "2 jobs", "1 simulator"; nil for none
+    public static func plural(_ n: Int, _ word: String) -> String? { n > 0 ? "\(n) \(word)\(n == 1 ? "" : "s")" : nil }
+
+    /// The menu's header: "2 running · 2 waiting", or "Idle". Short, so that it is never cut off
+    public static func summary(_ c: Snapshot.Counts) -> String {
+        if c.busy + c.waiting == 0 { return "Idle" }
+        return [c.busy > 0 ? "\(c.busy) running" : nil, c.waiting > 0 ? "\(c.waiting) waiting" : nil]
+            .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// Next to the menu bar icon: "2" running, "2+2" running and waiting, nothing when idle
+    public static func badge(_ c: Snapshot.Counts) -> String {
+        if c.busy + c.waiting == 0 { return "" }
+        return c.waiting > 0 ? "\(c.busy)+\(c.waiting)" : "\(c.busy)"
+    }
+
+    /// A simulator loan on the line of the job that uses it: "iPhone 17e (uses loan #470)"
+    public static func loanUse(_ l: Lease) -> String { "\(l.name) (uses loan \(l.id.map { "#\($0)" } ?? l.label))" }
+
+    /// A job on the line of the loan it uses: "#472 MyApp UI tests", with "(waiting)" until it starts
+    static func user(_ j: Job) -> String { "#\(j.id) \(j.label)" + (j.phase == .waiting ? " (waiting)" : "") }
+
+    /// A wait to borrow a simulator under Waiting: its number and label, how long it has waited and for which
+    /// simulator (with its place when others wait for the same one), then why it waits and its admit
+    public static func simWaitLines(_ w: SimWait, in snap: Snapshot, now: Date = Date()) -> [String] {
+        let place = Lending.place(of: w, in: snap.state)
+        var out = ["#\(w.id) \(w.label)  waiting \(since(w.since, now: now)) for \(w.name)"
+            + (place.of > 1 ? " (place \(place.place) of \(place.of))" : "")]
+        if let why = snap.simWaitText(w) { out.append("    why: \(why)") }
+        if let d = w.decision { out.append("    \(d.text)") }
+        return out
+    }
+
     public static func simLine(_ sim: Sim, in snap: Snapshot) -> String {
         var tags: [String] = [sim.booted ? "booted" : "shut down"]
         if snap.config.neverLends(sim.udid) { tags.append("never lent") }
         if snap.config.keepBooted.contains(sim.udid) { tags.append("kept booted") }
         if let l = snap.lease(sim.udid) {
             tags.append("lent to \(l.holder)" + (l.until.map { " (ends in \(duration(max(0, Int($0.timeIntervalSinceNow)))))" } ?? ""))
+            // A loan that a job uses is part of that job
+            let users = snap.users(of: l)
+            if !users.isEmpty { tags.append("used by " + users.map(user).joined(separator: ", ")) }
             // Its holder's job only waits: how long until it is shut down (the job boots it when it starts)
             if snap.config.idleShutdownWhileWaiting, Scheduler.waitingHolds(snap.state)[sim.udid] != nil,
                let left = idleLeft(sim, in: snap) {
@@ -297,12 +385,15 @@ public enum Format {
         out.append("Machine: \(snap.resources.text)")
         out.append("  \(snap.slotText)")
         out.append("  \(snap.roomText)")
-        out.append("Running:" + (st.running.isEmpty ? " none" : ""))
+        let counts = snap.counts
+        // A loan a job uses is on the job's line, so that one piece of work reads as one
+        let loans = { (j: Job) in snap.loans(of: j).map { "  " + loanUse($0) }.joined() }
+        out.append("Running: " + (counts.running == 0 ? "none" : "\(counts.running)"))
         for j in st.running {
             // A take runs no command: its pid is its owner's (the shell or the agent that holds it)
             let pid = j.isTake ? "owner pid \(j.wrapperPid)" : "pid \(j.childPid.map(String.init) ?? "-")"
             out.append("  #\(j.id) \(j.label) (\(j.project))  \(since(j.started))  \(pid)" + (j.xcode.map { "  \($0.short)" } ?? "")
-                + (j.solo ? "  solo" : ""))
+                + (j.solo ? "  solo" : "") + loans(j))
             if j.isTake {
                 let left = j.until.map { ", ends in \(duration(max(0, Int($0.timeIntervalSinceNow))))" } ?? ""
                 out.append("      a turn taken without a command (give it back with xq give \(j.id))\(left)")
@@ -315,15 +406,17 @@ public enum Format {
             }
             for p in ProcTable.collapsed(snap.inside[j.id] ?? []) { out.append("      └ \(p.displayName) pid \(p.pid)  \(duration(p.elapsed))") }
         }
-        out.append("Waiting:" + (st.waiting.isEmpty ? " none" : ""))
+        out.append("Waiting: " + waiting(counts))
         for (i, j) in st.waiting.enumerated() {
             out.append("  #\(j.id) \(j.label) (\(j.project))  waiting \(since(j.created))" + (j.xcode.map { "  \($0.short)" } ?? "")
-                + (j.solo ? "  solo" : ""))
+                + (j.solo ? "  solo" : "") + loans(j))
             let why = i == 0 ? snap.headBlocker : nil
             if let why { out.append("      why: \(why.text)") }
             if let d = j.decision, why?.kind != "held" { out.append("      \(d.text)") }
             for n in j.notes { out.append("      \(n.line)") }
         }
+        // Then the waits to borrow a simulator: each simulator has its own line, apart from the queue of jobs
+        for w in snap.simWaits { out += simWaitLines(w, in: snap).map { "  " + $0 } }
         if !snap.foreign.isEmpty {
             out.append("Running outside xq:")
             for p in ProcTable.collapsed(snap.foreign) { out.append("  \(p.displayName) pid \(p.pid)  \(duration(p.elapsed))  \(p.args)") }
