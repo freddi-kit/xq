@@ -31,7 +31,8 @@ typealias StatusProbes = XQCore.Probes
         }
     }
 
-    /// Probes that answer at once with these values, except the stuck ones; every limit is limit
+    /// Probes that answer at once with these values, except the stuck ones. The stuck ones (and the lock, if listed)
+    /// get the short limit; the others a long one, so that a busy test machine never makes them late
     static func probes(stuck: Set<StatusProbes.Probe> = [], procs: ProcTable = ProcTable([]), sims: [Sim] = [phone],
                        limit: Duration = .milliseconds(300)) -> StatusProbes {
         var p = StatusProbes()
@@ -46,7 +47,16 @@ typealias StatusProbes = XQCore.Probes
         } else {
             p.policy = { _, _ in .builtin }
         }
-        p.limits = StatusProbes.Limits(all: limit)
+        p.limits = StatusProbes.Limits(all: .seconds(60))
+        for probe in stuck {
+            switch probe {
+            case .cpu: p.limits.cpu = limit
+            case .processes: p.limits.processes = limit
+            case .simulators: p.limits.simulators = limit
+            case .policy: p.limits.policy = limit
+            case .lock: p.limits.lock = limit
+            }
+        }
         return p
     }
 
@@ -94,14 +104,17 @@ typealias StatusProbes = XQCore.Probes
     }
 
     /// A command that outlives its limit is ended, not left running
-    @Test(.disabled("bisect a CI crash")) func timeLimitEndsTheCommand() async throws {
+    @Test func timeLimitEndsTheCommand() async throws {
         let dir = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }
         let pidFile = dir.appendingPathComponent("pid")
-        let r = await TimeLimit.run(.seconds(3)) {
-            await Shell.run("/bin/sh", ["-c", "echo $$ > '\(pidFile.path)'; exec /bin/sleep 86400"])
+        // A Mac too busy to start the shell within the limit gets a longer one
+        for seconds in [2, 10, 30] where !FileManager.default.fileExists(atPath: pidFile.path) {
+            let r = await TimeLimit.run(.seconds(seconds)) {
+                await Shell.run("/bin/sh", ["-c", "echo $$ > '\(pidFile.path)'; exec /bin/sleep 86400"])
+            }
+            #expect(r == nil)
         }
-        #expect(r == nil)
         let text = try String(contentsOf: pidFile, encoding: .utf8)
         let pid = try #require(Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)))
         // Killed and reaped: the kernel no longer knows the pid
@@ -112,7 +125,7 @@ typealias StatusProbes = XQCore.Probes
 
     #if DEBUG
     /// XQ_FAKE_STUCK and XQ_FAKE_LIMIT, for demos and the command-line tests
-    @Test(.disabled("bisect a CI crash")) func fakeStuckProbes() async {
+    @Test func fakeStuckProbes() async {
         let p = FakeStuck.apply(to: StatusProbes(), env: ["XQ_FAKE_STUCK": "cpu, processes,simulators,policy", "XQ_FAKE_LIMIT": "0.25"])
         #expect(p.limits == StatusProbes.Limits(all: .milliseconds(250)))
         #expect(await TimeLimit.run(.milliseconds(100), p.cpu) == nil)
@@ -171,7 +184,7 @@ typealias StatusProbes = XQCore.Probes
 
             // A status shows the state as it is, not tidied, and says so
             let procs = ProcTable([Proc(pid: getpid(), ppid: 1, args: "xq run")])
-            let snap = await StatusProbes.$current.withValue(Self.probes(procs: procs)) { await Snapshot.take(sims: false) }
+            let snap = await StatusProbes.$current.withValue(Self.probes(stuck: [.lock], procs: procs)) { await Snapshot.take(sims: false) }
             #expect(snap.late == [.lock])
             #expect(snap.state.jobs.map(\.id) == [1, 2])
 
@@ -246,7 +259,8 @@ typealias StatusProbes = XQCore.Probes
         let home = try scratch()
         defer { try? FileManager.default.removeItem(at: home) }
         await Store.$home.withValue(home) {
-            var p = Self.probes(sims: [Self.pad], limit: .nanoseconds(1))
+            var p = Self.probes(sims: [Self.pad])
+            p.limits = StatusProbes.Limits(all: .nanoseconds(1))
             p.simulators = {
                 try? await Task.sleep(for: .milliseconds(50))
                 return [Self.pad]
@@ -301,7 +315,7 @@ typealias StatusProbes = XQCore.Probes
         let asked = OSAllocatedUnfairLock(initialState: 0)
         try await Store.$home.withValue(home) {
             try twoJobs()
-            var p = Self.probes(procs: ProcTable([Proc(pid: getpid(), ppid: 1, args: "xq run"), Proc(pid: 999_999, ppid: 1, args: "xq run")]),
+            var p = Self.probes(stuck: [.policy], procs: ProcTable([Proc(pid: getpid(), ppid: 1, args: "xq run"), Proc(pid: 999_999, ppid: 1, args: "xq run")]),
                                 limit: .milliseconds(200))
             p.policy = { _, _ in
                 asked.withLock { $0 += 1 }

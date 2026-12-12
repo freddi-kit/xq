@@ -364,7 +364,8 @@ import Testing
                 Scheduler.start(1, in: &s, sims: [])
             }
             let sim = Sim(udid: "EEEE0001-XQ", name: "Sketchbook phone", runtime: Self.ios27, booted: true)
-            let snap = await Snapshot.take(sims: false, previousSims: [sim], light: true)
+            // unlimited: a busy test machine may take longer than the time limit of ps (ProbesTests covers that)
+            let snap = await Snapshot.take(sims: false, previousSims: [sim], light: true, unlimited: true)
             #expect(snap.state.jobs.map(\.id) == [1], "the job whose xq run is gone was cleaned up")
             #expect(snap.sims == [sim])
             #expect(snap.occupied == 1)

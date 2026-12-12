@@ -125,7 +125,10 @@ public struct Snapshot: Sendable {
 
     public static func make(state: State, config: Config, procs: ProcTable, sims: [Sim], resources: Resources = .current(),
                             evaluatePolicy: Bool = true, now: Date = Date(),
-                            ask: (Config, [String: Any]) async -> Policy.Outcome = { await Policy.decide(config: $0, context: $1) }) async -> Snapshot {
+                            ask: ((Config, [String: Any]) async -> Policy.Outcome)? = nil) async -> Snapshot {
+        // Optional (so escaping) rather than a non-escaping async closure with a default: Swift 6.2 (Xcode 26)
+        // miscompiles that one, and the call crashed in the task allocator
+        let ask = ask ?? { await Policy.decide(config: $0, context: $1) }
         let foreign = procs.foreign(watch: config.watch, managedRoots: Scheduler.managedRoots(state), waiters: Scheduler.waiters(state))
         var inside: [Int: [Proc]] = [:]
         for j in state.running {
