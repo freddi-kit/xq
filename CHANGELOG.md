@@ -5,6 +5,8 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-12
+
 ### Changed
 - **One count of what runs and waits, everywhere** (#27). `xq status` lists the waits to borrow a simulator
   (`xq sim take`, the MCP tool `sim_take`) under **Waiting** too, after the jobs: each with its number, label, how long
@@ -36,6 +38,11 @@ All notable changes to this project are listed here. The format follows
   [A status on a very busy Mac](docs/how-it-works.md#a-status-on-a-very-busy-mac).
 - The CPU value no longer goes missing on a very busy Mac: it is measured from each core's counters, which the
   kernel keeps current, rather than a summary it refreshes only now and then.
+- The menu bar app and `xq mcp` no longer pile up `ps` on a very busy Mac. When `ps` hung for minutes, each status
+  that ran out of time left its `ps` behind (62 at once from one menu bar app). A status for display now waits for
+  the `ps` already running in the same process instead of starting another, and still gives up at its time limit.
+- xq no longer spins at full CPU when it is started in a folder that was deleted. Looking for a project's `.xq`
+  climbed `..`, `../..`, ... forever; now there is simply no project folder.
 
 ### Added
 - **Machine-readable status** (#28). `xq status --json` writes the same snapshot as `xq status` as one JSON object on

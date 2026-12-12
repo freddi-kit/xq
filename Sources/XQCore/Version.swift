@@ -2,7 +2,7 @@ import Foundation
 
 /// The version of xq (xq --version, the MCP server and the release tag)
 public enum XQVersion {
-    public static let current = "0.7.0"
+    public static let current = "0.8.0"
 }
 
 /// Notices when the xq executable a long-running process started from is replaced, for example by install.sh.
