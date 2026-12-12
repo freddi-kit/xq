@@ -89,7 +89,8 @@ public enum AgentGuide {
         5. Call wait_for_admit again with the `cursor` from its last answer (`xq wait --admit --cursor ...`), so that \
         the same picture is not answered again. Stop when nothing of yours waits.
 
-        status (and `xq status`) also starts with the line `Waiting for an admit: ...`. Yours are the jobs, turns, \
+        status (and `xq status`) also starts with the line `Waiting for an admit: ...`. That line, like the rest of \
+        status, covers everyone's items, so status has no `all`; only the wait tells yours from others'. Yours are the jobs, turns, \
         loans and simulator waits started under your agent's process; subagents that share it are not told apart. \
         `all: true` (`--all`) covers everyone's: admit other people's items only when the person you work for asks.
 

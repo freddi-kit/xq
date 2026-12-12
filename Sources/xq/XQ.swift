@@ -46,7 +46,13 @@ struct XQ: AsyncParsableCommand {
 
 struct StatusCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.", aliases: ["st"])
+        commandName: "status", abstract: "Show running and waiting jobs, simulators and recent history.",
+        discussion: """
+            Shows everyone's jobs, turns, loans and simulator waits on this Mac, not only yours, so it has no --all. \
+            Under the agent policy it starts with what waits for an admit, everyone's too. To wait for your own items \
+            to need an admit, use xq wait --admit (--all for everyone's).
+            """,
+        aliases: ["st"])
 
     func run() async throws {
         output(Format.report(await Snapshot.take()))

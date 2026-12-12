@@ -161,7 +161,8 @@ changed:
 - `xq status` and the MCP tool `status` start with a line such as
   `Waiting for an admit: #31 MyApp sample build (2 min), #33 iPhone 17e boot for MyApp screenshots (40 sec)`
   (`none` when nothing does; the line is left out under other policies). The JSON of `status` has the same items in
-  `waitingForAdmit`.
+  `waitingForAdmit`. Like the rest of `xq status`, the line covers everyone's items, so `xq status` has no `--all`:
+  only `xq wait --admit` and `wait_for_admit` tell yours from others'.
 - The menu bar marks such a job, turn or simulator wait with **Needs an admit** and counts them in its header
   (`2 need an admit`).
 - A waiting `xq run`, `xq take` or `xq sim take` says it again every 3 minutes while it waits for an admit:

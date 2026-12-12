@@ -73,7 +73,8 @@ public enum XQMCP {
             What xq is doing now, the same as `xq status`: the machine (CPU, memory, pressure, heat), the slots and \
             whether one more job fits, running jobs, waiting jobs in queue order with why the first one waits, any \
             admit or hold, programs such as xcodebuild running outside xq, simulators and who has them, and recent \
-            jobs. Under the agent policy, it starts with what waits for an admit. Read this first.
+            jobs. Under the agent policy, it starts with what waits for an admit. All of it covers everyone's items, \
+            not only yours (wait_for_admit tells yours apart). Read this first.
             """,
              inputSchema: schema([
                 "simulators": ["type": "boolean", "description": "List simulators too (a little slower). Default true."],
