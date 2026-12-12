@@ -38,14 +38,16 @@ import Testing
         #expect(lines.contains("Waiting: \(Format.waiting(report.counts))"))
         #expect(report.counts.waiting == report.waiting.count + report.simulatorWaits.count)
         #expect(report.counts.running == report.running.count && report.counts.outside == report.outside.count)
-        #expect(report.counts.loansWithJobs == Set((report.running.flatMap { $0.loans ?? [] } + report.waiting.flatMap { $0.job.loans ?? [] }).compactMap(\.id)).count)
+        let jobs: [StatusReport.JobInfo] = report.running + report.waiting.map(\.job)
+        let usedLoans: Set<Int> = Set(jobs.flatMap { $0.loans ?? [] }.compactMap(\.id))
+        #expect(report.counts.loansWithJobs == usedLoans.count)
         // The same numbers, in the same order, as the lines of the text
         let numbers = { (prefix: String) in lines.compactMap { l -> Int? in
             guard l.hasPrefix(prefix), let n = l.dropFirst(prefix.count).split(separator: " ").first else { return nil }
             return Int(n)
         } }
-        #expect(numbers("  #") == report.running.map(\.id) + report.waiting.map(\.job.id) + report.simulatorWaits.map(\.id)
-                + report.recent.map(\.id))
+        let listed: [Int] = jobs.map(\.id) + report.simulatorWaits.map(\.id) + report.recent.map(\.id)
+        #expect(numbers("  #") == listed)
         let recent = lines.drop { $0 != "Recent:" }
         #expect(recent.dropFirst().map { $0.split(separator: " ").first.map(String.init) } == report.recent.map { "#\($0.id)" })
 
