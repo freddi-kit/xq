@@ -154,6 +154,9 @@ import Testing
         #expect(me.whose(301, lineage: Self.tree) == .unknown)
         let wrapped = Self.lineage([5: (1, "sh"), 7: (5, "xq")])
         #expect(me.whose(7, lineage: wrapped) == .unknown)
+        // A service run by a shell script (a CI runner) has a program above: someone else's
+        let service = Self.lineage([5: (1, "bash"), 6: (5, "Runner.Listener"), 8: (6, "bash"), 9: (8, "xq")])
+        #expect(me.whose(9, lineage: service) == .others)
         #expect(AdmitWaits.Scope.everyone.whose(201, lineage: Self.tree) == .mine)
         #expect(Self.tree.ancestors(of: 101) == [101, 90, 80, 70])
     }

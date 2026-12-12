@@ -186,8 +186,9 @@ public enum AdmitWaits {
             guard let anchor else { return .mine }
             let up = lineage.ancestors(of: waiter)
             if up.contains(anchor) { return .mine }
-            // The topmost process below launchd is the waiter itself, or a shell around it: orphaned
-            if let top = up.last, lineage.parent(top) == 1, top == waiter || passers.contains(lineage.name(top) ?? "") {
+            // Nothing above it but shells up to launchd: orphaned. (A service started by a shell script that runs a
+            // program, such as a CI runner, has a program above it, and is someone else's)
+            if let top = up.last, lineage.parent(top) == 1, up.dropFirst().allSatisfy({ passers.contains(lineage.name($0) ?? "") }) {
                 return .unknown
             }
             return .others
