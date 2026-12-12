@@ -101,7 +101,8 @@ public enum Lending {
     public static func look(_ id: Int) async throws -> (step: Step, policyError: String?) {
         async let measuring = Resources.sampled()
         async let listing = Sims.list()
-        let procs = await ProcTable.current()
+        // No list from ps says nothing about who uses the simulator: wait for one rather than lend it
+        let procs = try await ProcTable.answered()
         let machine = await measuring
         let sims = await listing
         let config = Store.config()

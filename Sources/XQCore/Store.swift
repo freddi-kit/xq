@@ -82,10 +82,23 @@ public enum Store {
     public static func setConfigValue(_ key: String, _ value: Any?, in file: URL? = nil) throws {
         let url = file ?? configURL
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var o = ((try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+        var o = try readConfigObject(url)
         o[key] = value
         let data = try JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: url, options: .atomic)
+    }
+
+    /// The keys of a config file, for changing one of them: none when it does not exist (or holds only spaces). One
+    /// that exists and is not a JSON object (a comma missing while it is edited by hand) is an error: writing the
+    /// one key over it would drop every other
+    static func readConfigObject(_ url: URL) throws -> [String: Any] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        let data = try Data(contentsOf: url)
+        if String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return [:] }
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw XQError.usage("\(url.path) is not valid JSON: fix it first (nothing was changed)")
+        }
+        return object
     }
 
     static func ensureDirectory() throws {
@@ -140,7 +153,7 @@ public enum Store {
 
     /// Reads the state, lets body modify it, and writes it back. The caller holds the lock
     private static func change<T>(_ body: (inout State) throws -> T) throws -> T {
-        var state = readState()
+        var state = try loadState()
         let before = state
         let result = try body(&state)
         // Whatever path gave a simulator back (give, a lease running out, a running job ending, tidy), note when.
@@ -160,10 +173,32 @@ public enum Store {
         return result
     }
 
-    /// Read only (no lock; writes are atomic, so a half-written file is never read)
+    /// Read only (no lock; writes are atomic, so a half-written file is never read). A state file that cannot be
+    /// read shows as an empty state (loadState says why)
     public static func readState() -> State {
+        do {
+            return try loadState()
+        } catch {
+            Log.queue.error("\(String(describing: error), privacy: .public)")
+            return State()
+        }
+    }
+
+    /// The state, for a change: no file is an empty state, but a file that exists and cannot be read (written by a
+    /// newer xq with a value this one does not know, or damaged) is an error. Writing an empty state over it would
+    /// lose the queue, the loans, the history and the job numbers, so it is left as it is
+    static func loadState() throws -> State {
         var s = State()
-        if let data = try? Data(contentsOf: stateURL), let d = try? decoder.decode(State.self, from: data) { s = d }
+        if FileManager.default.fileExists(atPath: stateURL.path) {
+            do {
+                s = try decoder.decode(State.self, from: try Data(contentsOf: stateURL))
+            } catch {
+                throw XQError.io("""
+                    cannot read \(stateURL.path), so nothing was changed (\(Self.reason(error))). If a newer xq wrote it, \
+                    use that one (and restart the menu bar app and xq mcp); to start over with an empty queue, move the file away
+                    """)
+            }
+        }
         if let data = try? Data(contentsOf: idleURL), let idle = try? decoder.decode([String: Date].self, from: data) {
             s.simIdleSince = idle
         }
@@ -171,6 +206,18 @@ public enum Store {
             s.simReturned = returned
         }
         return s
+    }
+
+    /// Where a file could not be decoded, in a few words
+    static func reason(_ error: Error) -> String {
+        switch error {
+        case DecodingError.dataCorrupted(let c), DecodingError.keyNotFound(_, let c), DecodingError.typeMismatch(_, let c),
+             DecodingError.valueNotFound(_, let c):
+            let path = c.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+            return path.isEmpty ? c.debugDescription : "\(path): \(c.debugDescription)"
+        default:
+            return error.localizedDescription
+        }
     }
 
     /// The config in use as JSON: the user's config file, with the project's .xq/config.json laid over it

@@ -6,6 +6,20 @@ All notable changes to this project are listed here. The format follows
 ## [Unreleased]
 
 ### Fixed
+- **xq no longer writes over a state file it cannot read.** A state file with a value this xq does not know (one
+  that a newer xq wrote, read by an older `xq mcp` or `xq run` still running) was taken as an empty state, and the
+  next change wrote that over it: the queue, the loans, the history and the job numbers were lost. Now nothing is
+  written, and the command says which file and value it could not read. The status shows an empty queue meanwhile.
+- **Changing one setting no longer drops the others when the config file is not valid JSON.** `xq policy use`, the
+  menu's Policy and Sims choosers, the MCP tools `policy_use` and `sim_limit`, and `xq config set` read the file, set
+  their key and wrote it back; a file that did not parse (a comma missing while it was edited by hand) was taken as
+  empty, so only that key was left. Now they refuse and name the file.
+- **A `ps` that gives no list no longer means that nothing runs.** On a Mac out of processes or memory, `ps` may not
+  start or may end without its list. xq took that as an empty process table, so idle shutdown could shut down a
+  simulator in use outside xq, a simulator in use outside xq could be lent, and a job could start beside an
+  `xcodebuild` running outside xq. Now a list must include the asking xq itself; `ps` is asked up to three times,
+  then the table counts as unknown: jobs and loans wait for a list, idle shutdown skips that round, Shut down by hand
+  is refused, and a status names `ps` as late (so `xq sim tidy` shuts nothing down).
 - **`wait_for_admit` and `xq wait --admit` now tell when something of the caller's starts, ends or leaves.** A job
   admitted from the menu within a couple of seconds, while `ps` was slow, was never seen waiting for an admit by the
   agent's wait: it started and ended, and `wait_for_admit` said nothing until its deadline, call after call
