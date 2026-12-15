@@ -185,6 +185,22 @@ public enum Control {
         return "#\(id) is not in the queue (see xq status)"
     }
 
+    /// What number id names when it is a job, a turn or an ended job, for a command that gives back simulators (xq sim
+    /// give, the MCP tools sim_give and sim_take): what it is and which command takes it. nil when no job has or had it
+    public static func notALoan(_ id: Int, in s: State) -> String? {
+        if let j = s.jobs.first(where: { $0.id == id }) {
+            if j.isTake {
+                return "#\(id) \(j.label) is a turn, not a simulator loan: give it back with xq give \(id) (or the MCP tool give)"
+            }
+            return "#\(id) \(j.label) is a job, not a simulator loan: its simulators are returned when it ends "
+                + "(to stop it: xq cancel \(id), or the MCP tool cancel)"
+        }
+        if let d = s.history.last(where: { $0.id == id }) {
+            return "#\(id) \(d.label) was a job, not a simulator loan, and has already ended: \(Format.status(d.status)) (see xq history)"
+        }
+        return nil
+    }
+
     // MARK: Simulators
 
     /// Set maxBootedSimulators in the config in use (nil or 0: no limit). by: who did it, for the log
@@ -237,12 +253,15 @@ public enum Control {
         case byJob(Lease)
         /// Someone else borrowed it, or waits for it
         case someoneElse(String)
+        /// The number is a job's or a turn's, not a loan's or a wait's: what it is, and which command takes it
+        case notALoan(String)
 
         public var description: String {
             switch self {
             case .notBorrowed(let key): "\(key) is not borrowed or waited for"
             case .byJob(let l): "\(l.name) is borrowed by the job \(l.holder); it is returned when the job ends"
             case .someoneElse(let what): "\(what), not to you"
+            case .notALoan(let what): what
             }
         }
     }
@@ -268,6 +287,11 @@ public enum Control {
         let st = Store.readState()
         let hits = leases(matching: key, in: st)
         let waits = waits(matching: key, in: st)
+        // The number of a job or a turn (they share one counter): say what it is, and which command takes it
+        if hits.isEmpty, waits.isEmpty, let n = Int(key.hasPrefix("#") ? String(key.dropFirst()) : key),
+           let what = notALoan(n, in: st) {
+            throw GiveRefusal.notALoan(what)
+        }
         // A wait: by its number, or your own for the simulator named when you hold no loan of it
         let ownLoan = hits.contains { $0.jobId == nil && mine($0) }
         if let w = waits.first(where: { number(key, in: st) != nil || (!ownLoan && mineWait($0)) }) {

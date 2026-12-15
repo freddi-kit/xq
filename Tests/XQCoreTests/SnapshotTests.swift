@@ -121,7 +121,8 @@ import Testing
         let snap = await Snapshot.make(state: s, config: c, procs: procs, sims: all, resources: Self.roomy, evaluatePolicy: false, now: now)
 
         #expect(snap.simUsers[outside.udid]?.pid == 900)
-        #expect(Format.simLine(lent, in: snap) == "iPhone 17e (iOS 27.0) AAAA0001  booted, lent to #12 MyApp shots (ends in 9 min)")
+        #expect(Format.simLine(lent, in: snap) == "iPhone 17e (iOS 27.0) AAAA0001  booted, lent to #12 MyApp shots (ends in 9 min), "
+                + "give back with xq sim give 12")
         #expect(Format.simLine(lentOff, in: snap) == "iPhone Air (iOS 27.0) AAAA0002  shut down, lent to Widgets")
         #expect(Format.simLine(outside, in: snap) == "iPad mini (iOS 27.0) AAAA0003  booted, outside xq: xcodebuild pid 900")
         #expect(Format.simLine(never, in: snap) == "iPad Air (iOS 27.0) AAAA0004  booted, never lent")

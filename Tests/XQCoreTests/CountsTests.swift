@@ -149,10 +149,11 @@ import Testing
 
         // Under Simulators the loan names the jobs that use it, and still who waits for it
         #expect(lines.contains("  iPhone 17e (iOS 27.0) FFFF0001  booted, lent to #1 MyApp UI sim (ends in 49 min), "
-                               + "used by #3 MyApp UI tests, #5 MyApp UI tests again (waiting), waiting: #6 Sketchbook screenshots, #7 later"),
+                               + "give back with xq sim give 1, used by #3 MyApp UI tests, #5 MyApp UI tests again (waiting), waiting: #6 Sketchbook screenshots, #7 later"),
                 "\(report)")
-        #expect(lines.contains("  iPad mini (iOS 27.0) FFFF0002  booted, lent to #2 Sketchbook shots"), "\(report)")
-        #expect(lines.contains("  iPad Pro (iOS 27.0) FFFF0004  shut down, lent to #9 Widgets shots, used by #4 Widgets build"), "\(report)")
+        #expect(lines.contains("  iPad mini (iOS 27.0) FFFF0002  booted, lent to #2 Sketchbook shots, give back with xq sim give 2"), "\(report)")
+        #expect(lines.contains("  iPad Pro (iOS 27.0) FFFF0004  shut down, lent to #9 Widgets shots, give back with xq sim give 9, "
+                               + "used by #4 Widgets build"), "\(report)")
 
         // An admitted wait shows its admit, as a job does. With nothing in its way it is lent at its next check
         var admitted = s
@@ -313,7 +314,7 @@ import Testing
         #expect(lines.first { $0.hasPrefix("  #4 Sketchbook shots  waiting ") }?.hasSuffix(" for iPhone 17e") == true, "\(r.out)")
         #expect(r.out.contains("\n      why: lent to #1 MyApp UI sim\n"), "\(r.out)")
         let sim = try #require(lines.first { $0.contains("AAAA1111") })
-        #expect(sim.contains("lent to #1 MyApp UI sim (ends in ") && sim.hasSuffix("), used by #2 MyApp UI tests, waiting: #4 Sketchbook shots"),
+        #expect(sim.contains("lent to #1 MyApp UI sim (ends in ") && sim.hasSuffix("), give back with xq sim give 1, used by #2 MyApp UI tests, waiting: #4 Sketchbook shots"),
                 "\(sim)")
 
         // The same as JSON (#28): only JSON on stdout, with the same numbers

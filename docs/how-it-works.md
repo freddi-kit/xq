@@ -146,7 +146,9 @@ command that holds a turn for such work:
 `a turn taken without a command (give it back with xq give 7), ends in 42 min`, and the menu card says
 `turn taken, ends in 42 min`. `xq cancel`, the MCP tool `cancel` and the menu's **Stop** take the turn back without
 sending any signal, since its pid is the owner (a shell or an agent). `xq cancel --kill` never kills anything for a
-take. A simulator's wait or loan is not a job: give it back with `xq sim give`.
+take. A simulator's wait or loan is not a job: give it back with `xq sim give`. Each kind says which command takes
+its number where the number is first shown: `xq run` ends its first waiting line and its `starting` line with
+`(stop with: xq cancel 14)`, and `xq take` its first waiting line with `(give back with: xq give 7)`.
 
 In the state file, a take is a job with an empty command, which older versions of xq keep as it is. Its time limit is
 the field `until`, a take made with the MCP tool `take` has `agentTake: true`, and the `xq run` processes inside it
@@ -331,7 +333,8 @@ either. A missing, unreadable or old file is the same as no samples, and deletin
     admit, and `xq admit 13` or the menu's **Admit** skips both). See
     [Booting a simulator for a loan](policies.md#booting-a-simulator-for-a-loan);
   - `xq sim take` waits by default and prints `#13 by hand in MyApp: waiting for iPhone 17e (place 2 of 3): <why>`
-    when the reason changes (the label is `by hand in <folder>` unless `--label` says otherwise). The place counts
+    when the reason changes (the label is `by hand in <folder>` unless `--label` says otherwise; the first of these
+    lines ends with `(withdraw with: xq sim give 13)`, since jobs share the numbers). The place counts
     only the waits for that simulator. `Ctrl-C` gets out of line, and `--no-wait` fails at once instead of waiting
     (`--wait` is still accepted and does nothing). When the simulator is lent, it says
     `#13 by hand in MyApp: borrowed iPhone 17e (iOS 26.2) for 60 min (waited 8 sec). Return it with: xq sim give 13`
@@ -364,6 +367,14 @@ either. A missing, unreadable or old file is the same as no samples, and deletin
   [xq] 13 is not borrowed or waited for (see xq sim list)
   [xq] iPhone 17e is borrowed by the job #12 MyApp UI tests; it is returned when the job ends (use --force to give it back anyway)
   [xq] iPhone 17e is lent to #13 shots, not to you (use --force to give it back anyway)
+  ```
+
+  The number of a job or a turn (they share the counter) is refused with what it is and which command takes it, and
+  nothing is done to it. `sim_give` and `sim_take` answer the same:
+
+  ```
+  [xq] #14 MyApp tests is a job, not a simulator loan: its simulators are returned when it ends (to stop it: xq cancel 14, or the MCP tool cancel)
+  [xq] #7 MyApp in Xcode is a turn, not a simulator loan: give it back with xq give 7 (or the MCP tool give)
   ```
 
   The MCP tool `sim_give` returns only simulators borrowed through the agent's own process.
@@ -423,7 +434,7 @@ Waiting: 2 (1 job, 1 simulator)
   #5 Sketchbook screenshots  waiting 12 sec for iPhone 17e
       why: lent to #2 Widgets UI sim
 Simulators:
-  iPhone 17e (iOS 27.0) D27A0001  booted, lent to #2 Widgets UI sim (ends in 58 min), used by #3 Widgets UI tests, waiting: #5 Sketchbook screenshots
+  iPhone 17e (iOS 27.0) D27A0001  booted, lent to #2 Widgets UI sim (ends in 58 min), give back with xq sim give 2, used by #3 Widgets UI tests, waiting: #5 Sketchbook screenshots
 ```
 
 - **Running** is the number of running jobs and turns: `Running: 2`, or `Running: none`.
@@ -446,7 +457,8 @@ Simulators:
   - or the loan was borrowed inside the running job, and is kept for it: an `xq sim take` in the job's script, or in
     the shell that holds a turn. Not for an agent's turn, whose owner may run other agents too.
 
-  A loan that no job uses stands alone under **Simulators**, as before.
+  A loan that no job uses stands alone under **Simulators**, as before. A loan with a number says how to give it
+  back (`give back with xq sim give 2`), in `xq sim list` too; a job's own loan, returned when the job ends, does not.
 - `xq wait` without a number waits for jobs (and programs outside xq), not for simulators: it says
   `waiting: #1 MyApp build, 1 job waiting`, and ends even while someone waits to borrow a simulator. `xq wait 5`
   waits for that one: `#5 Sketchbook screenshots (waiting for iPhone 17e)`, then `(has iPhone 17e)` once it is lent.
@@ -790,7 +802,8 @@ The agent acts with your user account and for everyone on the Mac:
 - `cancel` stops any job in the queue, including those of other terminals, people and agents. Their work is lost.
 - `give` gives back only turns taken through the agent's own process, one job number at a time; someone else's turn
   can only be taken back with `cancel`. `sim_give` likewise returns only simulators borrowed through the agent's own
-  process.
+  process. Given a number of another kind (a simulator's to `give` or `take`, a job's or a turn's to `sim_give` or
+  `sim_take`), they say what it is and which tool takes it, and do nothing to it.
 - `policy_use` and `config_use` change the settings for every xq process that uses your config, and the menu bar.
 - `hold` can keep the whole queue waiting, because a held job keeps its place.
 

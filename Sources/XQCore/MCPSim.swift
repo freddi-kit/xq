@@ -36,7 +36,7 @@ extension XQMCP {
         person, with xq sim give --force).
         """,
         inputSchema: schema([
-            "job": ["type": "integer", "description": "The number sim_take returned."],
+            "job": ["type": "integer", "description": "The number sim_take returned. A job's or a turn's number is refused with what it is (cancel or give takes it)."],
             "simulator": ["type": "string", "description": "A simulator: a name, a UDID, or the first characters of a UDID. Withdraws your wait for it, or returns your loan of it."],
         ]),
         annotations: steering)
@@ -49,6 +49,8 @@ extension XQMCP {
         let cwd = FileManager.default.currentDirectoryPath
         let label = a.string("label") ?? "an agent (MCP) in \((cwd as NSString).lastPathComponent)"
         let wait = min(max(a.int("wait") ?? 60, 0), 600)
+        // The number of a job or a turn (they share one counter): say what it is, and which tool takes it
+        if let n = try a.optionalJob(), let what = Control.notALoan(n, in: st) { throw ToolError(what) }
         let sims = await Sims.list()
         let id: Int
         if let n = try a.optionalJob() {
@@ -163,6 +165,7 @@ extension XQMCP {
             case .notBorrowed: throw ToolError("\(r) (see sim_list)")
             case .byJob: throw ToolError("\(r): give its turn back with give, or wait for the job")
             case .someoneElse: throw ToolError("\(r): only the one who borrowed it gives it back")
+            case .notALoan: throw ToolError("\(r)")
             }
         }
         switch given {

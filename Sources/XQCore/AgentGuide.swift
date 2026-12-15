@@ -70,6 +70,10 @@ public enum AgentGuide {
         sim_limit); under the agent policy you may change it with sim_limit, but only when asked or when the Mac \
         is clearly short of memory, since it applies to everyone.
 
+        Jobs, turns and simulator waits and loans share one counter, so a number alone does not say its kind: a job \
+        is stopped with cancel, a turn given back with give, and a simulator's wait or loan with sim_give. A tool \
+        given a number of another kind says what it is and which tool takes it, and does nothing to it.
+
         ## Reading status
 
         Count pieces of work, not numbers. `Running: 3` is three builds or tests. A simulator loan and the job \

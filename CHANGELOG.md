@@ -5,6 +5,21 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **xq says which command takes a number.** Jobs, turns and simulator waits and loans share one counter, but each
+  kind is stopped or given back with its own command. `xq run` now ends its first waiting line and its `starting`
+  line with `(stop with: xq cancel 14)`, `xq take` its first waiting line with `(give back with: xq give 7)`, and
+  `xq sim take` its first waiting line with `(withdraw with: xq sim give 13)`. `xq status`, `xq sim list` and the
+  MCP tools `status` and `sim_list` add `give back with xq sim give 13` to a loan with a number (not to a job's own
+  loan, which is returned when the job ends; the menu has its Return button instead).
+- **A number of the other kind is answered with what it is.** `xq sim give 14` and the MCP tools `sim_give` and
+  `sim_take` with the number of a job or a turn said `14 is not borrowed or waited for` (or that it was not waiting
+  or lent any more); now they say
+  `#14 MyApp tests is a job, not a simulator loan: its simulators are returned when it ends (to stop it: xq cancel 14, or the MCP tool cancel)`,
+  or `... is a turn, not a simulator loan: give it back with xq give 7`. The MCP tools `give` and `take` with a
+  simulator's wait or loan say so (as `xq give` and `xq cancel` already did), and `give` with a job that runs a
+  command says that it ends with its command. Nothing is done to the number in either case.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed

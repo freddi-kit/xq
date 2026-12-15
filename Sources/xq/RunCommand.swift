@@ -273,7 +273,8 @@ struct RunCommand: AsyncParsableCommand {
         }
         let waited = Int(Date().timeIntervalSince(waitStart))
         say("#\(id) \(lab): starting  \(xcode.short)" + (waited >= 2 ? " (waited \(Format.duration(waited)))" : "")
-            + (all ? "  all \(udids.count) simulators" : udids.isEmpty ? "" : "  simulators \(udids.map { String($0.prefix(8)) }.joined(separator: ", "))"))
+            + (all ? "  all \(udids.count) simulators" : udids.isEmpty ? "" : "  simulators \(udids.map { String($0.prefix(8)) }.joined(separator: ", "))")
+            + "  (stop with: xq cancel \(id))")
 
         var childEnv = env
         childEnv["DEVELOPER_DIR"] = xcode.developerDir
@@ -350,6 +351,8 @@ struct RunCommand: AsyncParsableCommand {
 /// a take once it starts, and for how long. Returns the job as it started
 func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil) async -> Job {
     var last = ""
+    // The first waiting line says which command takes the number (simulator loans share the counter)
+    var hint = take == nil ? " (stop with: xq cancel \(id))" : " (give back with: xq give \(id))"
     var lastScan = Date.distantPast
     var policyError = ""
     var reminder = AdmitWaits.Reminder()
@@ -367,7 +370,8 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
             // A hold or an admit of this job is worth telling, too
             let text = Scheduler.Blocker.ahead(first).text + (me.decision.map { "; \($0.text)" } ?? "")
             if text != last {
-                say("#\(id) \(lab): waiting\(placeText(id, in: st)): \(text)")
+                say("#\(id) \(lab): waiting\(placeText(id, in: st)): \(text)\(hint)")
+                hint = ""
                 Log.queue.info("#\(id, privacy: .public) waiting: \(text, privacy: .public)")
                 last = text
             }
@@ -389,7 +393,8 @@ func waitForTurn(id: Int, label lab: String, sims: [Sim], take: Turn.Hold? = nil
         case .waiting(let w): b = w
         }
         if b.text != last {
-            say("#\(id) \(lab): waiting\(placeText(id, in: Store.readState())): \(b.text)")
+            say("#\(id) \(lab): waiting\(placeText(id, in: Store.readState())): \(b.text)\(hint)")
+            hint = ""
             Log.queue.info("#\(id, privacy: .public) waiting: \(b.text, privacy: .public)")
             last = b.text
         }

@@ -113,6 +113,7 @@ struct SimCommand: AsyncParsableCommand {
             runner.withdraw = { _ = try? Lending.cancel(current.id, by: "Ctrl-C") }
             runner.install()
             var last = ""
+            var hinted: Int?
             var reminder = AdmitWaits.Reminder()
             let start = Date()
             var lease: Lease?
@@ -143,8 +144,11 @@ struct SimCommand: AsyncParsableCommand {
                     }
                     if why != last {
                         let place = Lending.place(of: w, in: Store.readState())
-                        say("#\(w.id) \(lab): waiting for \(sim.name) (place \(place.place) of \(place.of)): \(why)")
+                        // The first time, which command takes the number (jobs share the counter)
+                        let hint = hinted == w.id ? "" : " (withdraw with: xq sim give \(w.id))"
+                        say("#\(w.id) \(lab): waiting for \(sim.name) (place \(place.place) of \(place.of)): \(why)\(hint)")
                         last = why
+                        hinted = w.id
                     }
                     // While booting it waits for an admit, say so again every few minutes
                     let forAdmit = if case .room(.awaitingAgent) = step { true } else { false }
@@ -172,7 +176,7 @@ struct SimCommand: AsyncParsableCommand {
                 ends), or that someone else holds or waits for (an agent, another script), needs --force.
                 """)
 
-        @Argument(help: "The number xq sim take printed (#13), or the simulator's name, UDID, or the first characters of its UDID.")
+        @Argument(help: "The number xq sim take printed (#13), or the simulator's name, UDID, or the first characters of its UDID. A job's or a turn's number is refused with what it is (xq cancel or xq give takes it).")
         var simulator: String
 
         @Flag(help: "Also give back one that a job or someone else has, or a wait of someone else.")
@@ -191,6 +195,7 @@ struct SimCommand: AsyncParsableCommand {
                 switch r {
                 case .notBorrowed: fail("\(r) (see xq sim list)", code: 1)
                 case .byJob, .someoneElse: fail("\(r) (use --force to give it back anyway)", code: 1)
+                case .notALoan: fail("\(r)", code: 1)
                 }
             } catch {
                 fail("\(error)")
