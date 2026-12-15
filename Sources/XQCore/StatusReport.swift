@@ -37,6 +37,9 @@ public struct StatusReport: Codable, Equatable, Sendable {
     public var waiting: [WaitingJob]
     /// Waits to borrow a simulator, by number (listed under Waiting after the jobs)
     public var simulatorWaits: [SimWaitInfo]
+    /// Simulator loans that no job uses (xq sim take, the MCP tool sim_take), by number: each is someone's work of its
+    /// own, as counts.loans counts them. A loan that a job uses is in that job's loans instead
+    public var loans: [OwnLoan]
     /// Watched programs running outside xq
     public var outside: [Outside]
     /// Simulators worth showing (booted, lent, waited for, used outside xq or named in the settings). Left out when
@@ -79,6 +82,8 @@ public struct StatusReport: Codable, Equatable, Sendable {
             return WaitingJob(job: JobInfo(j, in: snap, now: now), position: i + 1, blocker: b.map { Blocker($0, job: j) })
         }
         simulatorWaits = snap.simWaits.map { SimWaitInfo($0, in: snap, now: now) }
+        loans = st.loans.filter { snap.users(of: $0).isEmpty }.sorted { ($0.id ?? 0, $0.since) < ($1.id ?? 0, $1.since) }
+            .map { OwnLoan($0, now: now) }
         outside = ProcTable.collapsed(snap.foreign).map(Outside.init)
         simulators = snap.sims.isEmpty ? nil : snap.notableSims.map { SimInfo($0, in: snap, now: now) }
         recent = st.history.suffix(max(0, history)).reversed().map(DoneInfo.init)
@@ -422,6 +427,36 @@ public struct StatusReport: Codable, Equatable, Sendable {
             if w.admitted { admitted = true }
             if w.agent { agent = true }
             decision = w.decision.map(Decision.init)
+        }
+    }
+
+    /// A simulator loan that no job uses
+    public struct OwnLoan: Codable, Equatable, Sendable {
+        /// The number of the xq sim take or sim_take (missing for a loan from an older version)
+        public var id: Int?
+        public var label: String
+        public var simulator: SimRef
+        public var since: Date
+        /// How long it has been lent
+        public var seconds: Int
+        /// When it is treated as given back, and how long until then
+        public var until: Date?
+        public var endsInSeconds: Int?
+        /// Given back once this process exits
+        public var ownerPid: Int?
+        /// true when it was borrowed with sim_take
+        public var agent: Bool?
+
+        init(_ l: Lease, now: Date = Date()) {
+            id = l.id
+            label = l.label
+            simulator = SimRef(name: l.name, udid: l.udid)
+            since = l.since
+            seconds = max(0, Int(now.timeIntervalSince(l.since)))
+            until = l.until
+            endsInSeconds = l.until.map { max(0, Int($0.timeIntervalSince(now))) }
+            ownerPid = l.ownerPid.map(Int.init)
+            if l.agent { agent = true }
         }
     }
 

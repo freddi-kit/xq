@@ -60,6 +60,11 @@ struct StatusCommand: AsyncParsableCommand {
             --json writes the same snapshot as one JSON object, for scripts. Its field names are stable (see \
             docs/how-it-works.md, "Machine-readable status"), and `schema` says which shape it is. What gave no \
             answer in time is named in `late` there.
+
+            --short prints the machine on one line, then one line per job or turn, wait to borrow a simulator, \
+            simulator loan and program running outside xq: number, state, how long, label, then its simulators and \
+            why it waits. No commands, no simulator list, no recent jobs. In a terminal each line is cut to its \
+            width instead of wrapping; into a pipe or a file nothing is cut. --short cannot go with --json.
             """,
         aliases: ["st"])
 
@@ -69,8 +74,16 @@ struct StatusCommand: AsyncParsableCommand {
     @Flag(help: "Skip the CPU sample, simctl and the policy script: the simulators are the last list xq kept, with its age.")
     var fast = false
 
+    @Flag(help: "One line per job, wait and loan (no commands), under one line for the machine.")
+    var short = false
+
+    func validate() throws {
+        if short && json { throw ValidationError("--short and --json do not go together: --json always has everything") }
+    }
+
     func run() async throws {
         let snap = await Snapshot.take(fast: fast)
+        if short { output(ShortStatus.text(StatusReport(snap), width: terminalWidth())); return }
         output(json ? jsonText(StatusReport(snap)) : Format.report(snap))
     }
 }

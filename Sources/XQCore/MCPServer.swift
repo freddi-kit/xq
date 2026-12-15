@@ -85,6 +85,7 @@ public enum XQMCP {
                 "running": list("Running jobs and turns."),
                 "waiting": list("Waiting jobs in queue order, each with position and blocker."),
                 "simulatorWaits": list("Waits to borrow a simulator, by number."),
+                "loans": list("Simulator loans that no job uses, by number (a loan a job uses is in that job's loans)."),
                 "outside": list("Watched programs running outside xq."),
                 "simulators": list("Simulators worth showing; left out when simulators were not read."),
                 "recent": list("Recently finished jobs, newest first."),
@@ -130,6 +131,12 @@ public enum XQMCP {
                     last list xq kept. Default false.
                     """],
                 "history": ["type": "integer", "description": "How many recent jobs to include. Default 5."],
+                "short": ["type": "boolean", "description": """
+                    Make the text short, like `xq status --short`: the machine on one line, then one line per job or \
+                    turn, simulator wait, loan and program outside xq (number, state, how long, label, simulators, \
+                    why it waits), without commands, simulators or recent jobs. Use it when you only need the \
+                    overview. The structured content stays whole. Default false.
+                    """],
              ]), annotations: readOnly, outputSchema: statusOutputSchema),
         takeTool,
         giveTool,
@@ -251,7 +258,8 @@ public enum XQMCP {
         switch name {
         case "status":
             let snap = await Snapshot.take(sims: a.bool("simulators") ?? true, fast: a.bool("fast") ?? false)
-            return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy())
+            return status(snap, history: max(0, a.int("history") ?? 5), installed: await InstalledCheck.running.replacedBy(),
+                          short: a.bool("short") ?? false)
         case "explain":
             let id = try a.optionalJob()
             async let measuring = Resources.sampled()
@@ -372,10 +380,15 @@ public enum XQMCP {
 
     /// installed: the version of xq installed since this server started (nil while it is the same). The JSON is the one
     /// of xq status --json (StatusReport), with the server's own installedVersion and restartNeeded
-    static func status(_ snap: Snapshot, history: Int, installed: String? = nil, now: Date = Date()) -> Answer {
+    static func status(_ snap: Snapshot, history: Int, installed: String? = nil, short: Bool = false, now: Date = Date()) -> Answer {
         var report = StatusReport(snap, history: history, now: now)
         report.installedVersion = installed ?? XQVersion.current
         report.restartNeeded = installed != nil
+        if short {
+            // One line per item; the line about a reinstall stays, since the server must be restarted
+            let restart = installed.map { "xq \(XQVersion.current) (MCP server), but xq was reinstalled since it started (now \($0)): restart the MCP server\n" }
+            return Answer(text: (restart ?? "") + ShortStatus.text(report), json: StatusReport.object(report))
+        }
         // Under the agent policy, what waits for an admit comes first
         let admit = AdmitWaits.line(snap, now: now).map { $0 + "\n" } ?? ""
         let version = "xq \(XQVersion.current) (MCP server)"

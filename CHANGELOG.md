@@ -5,6 +5,15 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`xq status --short`**: the machine on one line, then one line per job or turn, wait to borrow a simulator,
+  simulator loan and program running outside xq: number, state, how long, label, simulators and why it waits, without
+  the command. In a terminal the lines are cut to its width instead of wrapping; into a pipe nothing is cut. It
+  cannot go with `--json`. The MCP tool `status` takes `short: true` for the same text (its structured content stays
+  whole), and `xq guide` suggests it when only the overview is needed.
+- **`loans` in `xq status --json`** (and the MCP tool `status`): the simulator loans that no job uses, with their
+  simulator, how long they have been lent and when they end. Before, they were only found under `simulators`.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed

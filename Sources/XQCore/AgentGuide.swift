@@ -79,6 +79,10 @@ public enum AgentGuide {
         simulator)` is everything that waits: the jobs in queue order, then the waits to borrow a simulator \
         (`simulatorWaits` in the JSON), each with why it waits.
 
+        When you only need the overview (what runs, what waits and why, what is lent), call status with \
+        `short: true` (`xq status --short` in a shell): the machine on one line, then one line per job, wait and \
+        loan, without the commands, which can fill a screen. Prefer it to cutting the full text down yourself.
+
         To read status in a script, use `xq status --json` (the status tool returns the same object as structured \
         content): its field names are stable, and `schema` says which shape it is. Do not cut fields out of the text, \
         whose wording may change.
