@@ -367,6 +367,13 @@ public enum Format {
         String(format: "%g s", Double(d.components.seconds) + Double(d.components.attoseconds) / 1e18)
     }
 
+    /// When something happened: "at 12:04" today, "on Dec 14 at 12:04" on another day
+    public static func clock(_ d: Date, now: Date = Date()) -> String {
+        let time = "at " + d.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDate(d, inSameDayAs: now) { return time }
+        return "on " + d.formatted(.dateTime.month(.abbreviated).day()) + " " + time
+    }
+
     public static func since(_ d: Date?, now: Date = Date()) -> String {
         guard let d else { return "" }
         return duration(Int(now.timeIntervalSince(d)))

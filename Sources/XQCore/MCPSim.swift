@@ -33,7 +33,8 @@ extension XQMCP {
         Return a simulator borrowed with sim_take, or stop waiting for one, as soon as you are done with it. Give \
         the number sim_take returned (`job`), or the simulator. Only simulators this agent's process borrowed are \
         returned: one borrowed by a job is returned when the job ends, and someone else's only by its holder (or a \
-        person, with xq sim give --force).
+        person, with xq sim give --force). A number whose loan has already ended (given back, its owner exited, or \
+        its minutes ran out) is not an error: the answer says when and how it ended (`already`).
         """,
         inputSchema: schema([
             "job": ["type": "integer", "description": "The number sim_take returned."],
@@ -55,8 +56,9 @@ extension XQMCP {
             // Another agent's simulator is never handed out
             guard myWaits.contains(where: { $0.id == n }) || myLeases.contains(where: { $0.id == n }) else {
                 let known = st.simWaits.contains { $0.id == n } || st.leases.contains { $0.id == n }
+                let gone = st.returned(n).map { $0.text() } ?? "#\(n) is neither waiting nor lent any more (returned, timed out or given up)"
                 throw ToolError(known ? "#\(n) is not a simulator borrowed through this agent's process (see sim_list)"
-                                      : "#\(n) is neither waiting nor lent any more (returned, timed out or given up); call sim_take without job to borrow it again")
+                                      : gone + "; call sim_take without job to borrow it again")
             }
             id = n
         } else {
@@ -154,6 +156,9 @@ extension XQMCP {
         } else {
             throw ToolError("give the job number sim_take returned, or the simulator")
         }
+        // Loans that have already ended are cleaned up first, so that giving one back says how it ended
+        let table = await ProcTable.current()
+        _ = try? Store.update { Scheduler.tidy(&$0, procs: table) }
         let given: Control.Given
         do {
             given = try Control.giveSim(key, force: false, mine: { $0.agent && $0.ownerPid == owner },
@@ -174,6 +179,10 @@ extension XQMCP {
             }])
         case .withdrew(let w):
             return Answer(text: given.text, json: ["withdrew": [["id": w.id, "name": w.name, "udid": w.udid]]])
+        case .already(let r):
+            var o: [String: Any] = ["id": r.id, "name": r.name, "label": r.label, "how": r.how, "at": iso(r.at), "lent": r.wasLent]
+            if let reason = r.reason { o["reason"] = reason }
+            return Answer(text: given.text, json: ["already": o])
         }
     }
 

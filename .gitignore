@@ -6,3 +6,4 @@ CLAUDE.md
 .claude/
 CLAUDE.local.md
 .vscode/
+*.profraw

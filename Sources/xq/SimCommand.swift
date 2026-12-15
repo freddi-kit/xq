@@ -34,7 +34,13 @@ struct SimCommand: AsyncParsableCommand {
                 this waits for it (--no-wait fails instead), and Ctrl-C gets out of line. A job that needs it and \
                 came earlier goes first, and so does this before a job that comes later. Boots it if it is shut \
                 down. The loan ends with xq sim give, after --minutes (default: leaseMinutes in the config), or when \
-                the --owner process exits (scripts: --owner $$).
+                the --owner process exits.
+
+                In a script, borrow with --owner $$: the loan is returned when the script exits, also when it is \
+                stopped or killed. Without it, the loan outlives the script until it is given back or its minutes \
+                end. (An agent's command tool runs each command in a shell that exits at once, so there a loan never \
+                follows the shell by itself: give it back with xq sim give, or pass --owner a process that lives as \
+                long as you need it.)
                 """)
 
         @Argument(help: "A simulator: its name, UDID, or the first characters of its UDID.")
@@ -52,7 +58,8 @@ struct SimCommand: AsyncParsableCommand {
         @Flag(help: .hidden)
         var wait = false
 
-        @Option(help: "Keep it while this process runs (default: until you give it back or the minutes end).")
+        @Option(help: ArgumentHelp("Return it when this process exits. Scripts: --owner $$ (default: kept until you give it back or the minutes end).",
+                                   valueName: "pid"))
         var owner: Int32?
 
         @Flag(name: .customLong("no-boot"), help: "Do not boot it.")
@@ -159,6 +166,15 @@ struct SimCommand: AsyncParsableCommand {
             let waited = Int(Date().timeIntervalSince(start))
             say("#\(w.id) \(lab): borrowed \(sim.name) (\(sim.os)) for \(minutes) min" + (waited >= 2 ? " (waited \(Format.duration(waited)))" : "")
                 + ". Return it with: xq sim give \(w.id)")
+            // Run from a script without an owner: if the script is stopped, the loan stays for its minutes. Only when
+            // the shell above runs a script file, so an agent's one-off shell (zsh -c) and a terminal hear nothing
+            if owner == nil, let script = ProcTable.arguments(of: getppid()).flatMap(Proc.shellScript) {
+                say("#\(w.id) \(lab): " + Job.Note("noOwner", """
+                    borrowed without --owner from the script \((script as NSString).lastPathComponent), so the loan \
+                    stays if the script stops before xq sim give \(w.id). To return it when the script exits: \
+                    xq sim take --owner $$ ...
+                    """).line)
+            }
             output(sim.udid)
         }
     }
@@ -169,7 +185,9 @@ struct SimCommand: AsyncParsableCommand {
             discussion: """
                 Gives back your own: a loan with no --owner, or whose owner is this shell or a process above it, and \
                 a wait of an xq sim take run from this shell. One that a job borrowed (it is returned when the job \
-                ends), or that someone else holds or waits for (an agent, another script), needs --force.
+                ends), or that someone else holds or waits for (an agent, another script), needs --force. A number \
+                whose loan or wait has already ended is not an error: it says when and how it ended (given back, \
+                its owner exited, ran out after its minutes) and exits 0.
                 """)
 
         @Argument(help: "The number xq sim take printed (#13), or the simulator's name, UDID, or the first characters of its UDID.")
@@ -180,6 +198,9 @@ struct SimCommand: AsyncParsableCommand {
 
         func run() async throws {
             let table = await ProcTable.current()
+            // Loans that have already ended (their owner exited, their minutes ran out) are cleaned up first, so that
+            // giving one back says how it ended
+            _ = try? Store.update { Scheduler.tidy(&$0, procs: table) }
             let above = Set(table.ancestors(of: getpid()))
             let mine = { (pid: Int32?) in pid.map { above.contains($0) || table.dead($0) } ?? true }
             do {

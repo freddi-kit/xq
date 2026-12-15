@@ -334,6 +334,110 @@ public struct SimWait: Codable, Equatable, Sendable {
     }
 }
 
+/// A numbered loan or wait (xq sim take, the MCP tool sim_take) that has ended, and how, so that giving it back
+/// again says what became of it instead of an error (State.returnedLoans)
+public struct ReturnedLoan: Codable, Equatable, Sendable {
+    /// How it ended
+    public enum How: String, Sendable {
+        /// The loan was given back (xq sim give, the MCP tool sim_give, the menu)
+        case given
+        /// The loan's owner process (--owner, or the agent of sim_take) exited
+        case ownerExited
+        /// The loan ran out after its minutes
+        case ranOut
+        /// The job the loan belonged to ended
+        case jobEnded
+        /// The wait was given up before it was lent (xq sim give, Ctrl-C, --no-wait, the menu)
+        case withdrawn
+        /// The wait's process (xq sim take, or the MCP server) exited before it was lent
+        case waiterExited
+    }
+
+    public var id: Int
+    /// The simulator's name
+    public var name: String
+    public var label: String
+    /// A How. Kept as a string, so that a kind a newer xq writes does not make the state unreadable
+    public var how: String
+    /// Who gave it back or up (given, withdrawn): "xq sim give", "MCP", "menu", "Ctrl-C" and so on
+    public var by: String?
+    /// The process that exited (ownerExited, waiterExited)
+    public var pid: Int32?
+    /// The loan's length (ranOut)
+    public var minutes: Int?
+    /// The job that ended (jobEnded)
+    public var jobId: Int?
+    /// Borrowed or waited for by an agent (the MCP tool sim_take)
+    public var agent = false
+    public var at: Date
+
+    public init(_ how: How, id: Int, name: String, label: String, by: String? = nil, pid: Int32? = nil,
+                minutes: Int? = nil, jobId: Int? = nil, agent: Bool = false, at: Date) {
+        self.id = id
+        self.name = name
+        self.label = label
+        self.how = how.rawValue
+        self.by = by
+        self.pid = pid
+        self.minutes = minutes
+        self.jobId = jobId
+        self.agent = agent
+        self.at = at
+    }
+
+    /// The loan l, ended this way
+    public init(_ how: How, _ l: Lease, by: String? = nil, at: Date) {
+        let minutes = l.until.map { Int(($0.timeIntervalSince(l.since) / 60).rounded()) }
+        self.init(how, id: l.id ?? 0, name: l.name, label: l.label, by: by, pid: how == .ownerExited ? l.ownerPid : nil,
+                  minutes: how == .ranOut ? minutes : nil, jobId: how == .jobEnded ? l.jobId : nil, agent: l.agent, at: at)
+    }
+
+    /// The wait w, ended this way before it was lent
+    public init(_ how: How, _ w: SimWait, by: String? = nil, at: Date) {
+        self.init(how, id: w.id, name: w.name, label: w.label, by: by, pid: how == .waiterExited ? w.waiter : nil,
+                  agent: w.agent, at: at)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "?"
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? "?"
+        how = try c.decodeIfPresent(String.self, forKey: .how) ?? ""
+        by = try c.decodeIfPresent(String.self, forKey: .by)
+        pid = try c.decodeIfPresent(Int32.self, forKey: .pid)
+        minutes = try c.decodeIfPresent(Int.self, forKey: .minutes)
+        jobId = try c.decodeIfPresent(Int.self, forKey: .jobId)
+        agent = try c.decodeIfPresent(Bool.self, forKey: .agent) ?? false
+        at = try c.decode(Date.self, forKey: .at)
+    }
+
+    public var kind: How? { How(rawValue: how) }
+
+    /// Lent before it ended (a loan), rather than a wait given up or dropped
+    public var wasLent: Bool { kind.map { $0 != .withdrawn && $0 != .waiterExited } ?? true }
+
+    /// How it ended, in a few words: "given back (xq sim give)", "its owner (pid 4242) exited", "ran out after 60 min"
+    public var reason: String? {
+        switch kind {
+        case .given: "given back" + (by.map { " (\($0))" } ?? "")
+        case .ownerExited: agent ? "the agent that borrowed it exited" : "its owner" + (pid.map { " (pid \($0))" } ?? "") + " exited"
+        case .ranOut: "ran out" + (minutes.map { " after \($0) min" } ?? "")
+        case .jobEnded: "its job" + (jobId.map { " #\($0)" } ?? "") + " ended"
+        case .withdrawn: "given up" + (by.map { " (\($0))" } ?? "")
+        case .waiterExited: agent ? "the agent that waited for it exited" : "its xq sim take" + (pid.map { " (pid \($0))" } ?? "") + " exited"
+        case nil: nil
+        }
+    }
+
+    /// "#13 screenshots (iPhone 17e) was already returned at 12:04: its owner (pid 4242) exited"
+    public func text(now: Date = Date()) -> String {
+        let when = Format.clock(at, now: now)
+        let what = wasLent ? "was already returned \(when)" : "was already withdrawn \(when), before it was lent"
+        return "#\(id) \(label) (\(name)) \(what)" + (reason.map { ": " + $0 } ?? "")
+    }
+}
+
 /// Record of a finished job
 public struct Done: Codable, Equatable, Sendable {
     public var id: Int
@@ -362,6 +466,10 @@ public struct State: Codable, Equatable, Sendable {
     /// The numbers of the last waits given up on purpose (Lending.cancel), so that their waiters stop
     public var withdrawn: [Int] = []
     public static let withdrawnLimit = 50
+    /// The last numbered loans and waits that ended, and how (noteReturned), so that giving one back again says what
+    /// became of it
+    public var returnedLoans: [ReturnedLoan] = []
+    public static let returnedLimit = 100
     public var history: [Done] = []
     /// For booted but unused simulators, when they became unused (per UDID).
     /// Stored in idle.json rather than state.json (an older xq rewriting state.json would drop fields it doesn't know)
@@ -371,7 +479,7 @@ public struct State: Codable, Equatable, Sendable {
     /// Kept up to date by Store.update and stored in returned.json, like simIdleSince
     public var simReturned: [String: Date] = [:]
 
-    enum CodingKeys: String, CodingKey { case nextId, jobs, leases, simWaits, withdrawn, history }
+    enum CodingKeys: String, CodingKey { case nextId, jobs, leases, simWaits, withdrawn, returnedLoans, history }
 
     public init() {}
 
@@ -412,8 +520,21 @@ public struct State: Codable, Equatable, Sendable {
         leases = try c.decodeIfPresent([Lease].self, forKey: .leases) ?? []
         simWaits = try c.decodeIfPresent([SimWait].self, forKey: .simWaits) ?? []
         withdrawn = try c.decodeIfPresent([Int].self, forKey: .withdrawn) ?? []
+        // Only for answers: a list that cannot be read is dropped rather than making the state unreadable
+        returnedLoans = (try? c.decodeIfPresent([ReturnedLoan].self, forKey: .returnedLoans)) ?? []
         history = try c.decodeIfPresent([Done].self, forKey: .history) ?? []
     }
+
+    /// Remember how a numbered loan or wait ended (one without a number is never given back by number)
+    public mutating func noteReturned(_ r: ReturnedLoan) {
+        guard r.id > 0 else { return }
+        returnedLoans.removeAll { $0.id == r.id }
+        returnedLoans.append(r)
+        if returnedLoans.count > Self.returnedLimit { returnedLoans.removeFirst(returnedLoans.count - Self.returnedLimit) }
+    }
+
+    /// How numbered loan or wait id ended, if it did and is still remembered
+    public func returned(_ id: Int) -> ReturnedLoan? { returnedLoans.last { $0.id == id } }
 
     public mutating func record(_ job: Job, status: Int32?, at now: Date = Date()) {
         let u = job.usage.flatMap { $0.samples >= 2 ? $0 : nil }   // runs under 10 seconds are not used for estimates

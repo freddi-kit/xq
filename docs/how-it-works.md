@@ -308,7 +308,13 @@ either. A missing, unreadable or old file is the same as no samples, and deletin
   `xq sim take` holds one until `xq sim give`, for `--minutes` (default `leaseMinutes`), or until the process given
   with `--owner` exits (it must be a live process id). Run inside a job or a turn (not an agent's) without
   `--owner`, it keeps the loan for that job: the owner is the job's `xq run`, or the take's owner, so the loan ends
-  with the job instead of being left behind for `leaseMinutes`. The MCP tool `sim_take` holds one for the agent's
+  with the job instead of being left behind for `leaseMinutes`. A script borrows with `--owner $$`, so the loan ends
+  when the script exits, also when it is stopped or killed. Without an owner, the loan does not follow the shell
+  that ran `xq sim take`: an agent's command tool runs each command in a shell that exits at once, so the loan would
+  end at once. When the shell above `xq sim take` runs a script file (`bash Tools/shots.sh`, or a script run by its
+  `#!` line) and the loan has no owner, `xq sim take` says so after the loan:
+  `[xq] #13 shots: note noOwner: borrowed without --owner from the script shots.sh, so the loan stays if the script stops before xq sim give 13. To return it when the script exits: xq sim take --owner $$ ...`.
+  A terminal and a shell given its commands with `-c` (as an agent's command tool runs them) hear nothing. The MCP tool `sim_take` holds one for the agent's
   process, until `sim_give`, until the agent exits, or for `minutes`. A simulator is lent to one holder at a time.
   `xq sim take` prints the UDID at once, without waiting, in two cases:
   - inside a job or a turn that already borrowed the simulator (found by `XQ_JOB_ID`, or above the shell, also when
@@ -344,7 +350,9 @@ either. A missing, unreadable or old file is the same as no samples, and deletin
   - a wait is dropped when its waiter exits (the `xq sim take` process, or the `xq mcp` server).
 
   In the state file, waits are kept in `simWaits`, a lease has its number in `id`, and `withdrawn` keeps the last 50
-  numbers that were withdrawn, so that their `xq sim take` stops. `xq wait 13` waits until wait or lease 13 ends
+  numbers that were withdrawn, so that their `xq sim take` stops. `returnedLoans` keeps the last 100 numbered loans
+  and waits that ended, with when and how (`how`: `given`, `ownerExited`, `ranOut`, `jobEnded`, `withdrawn` or
+  `waiterExited`), so that giving one back again can say so. `xq wait 13` waits until wait or lease 13 ends
   (unless that lease is yours: see [Nothing waits for itself](#nothing-waits-for-itself));
   a plain `xq wait` does not wait for simulator leases, which can last an hour, or for waits to borrow one.
 - **Giving back.** `xq sim give <key>` takes the number `xq sim take` printed (`#13`, or `13`), or the simulator. It
@@ -354,14 +362,28 @@ either. A missing, unreadable or old file is the same as no samples, and deletin
   - a wait of an `xq sim take` run from this shell, which is withdrawn: `withdrew #14 shots (waiting for iPhone 17e)`.
     Given the simulator rather than the number, it withdraws your own wait for it when you hold no loan of it.
 
-  `#13` names only that wait or loan, and so does `13` when a wait or loan has that number. `#7`, or a number shorter
-  than 4 digits such as `7`, is never taken for the first characters of a UDID.
+  `#13` names only that wait or loan, and so does `13` when a wait or loan has that number (or had it). `#7`, or a
+  number shorter than 4 digits such as `7`, is never taken for the first characters of a UDID.
+
+  A number whose loan or wait has already ended is not an error, so that a cleanup step that gives it back again
+  does not look failed: `xq sim give` exits with code 0 and says when and how it ended, whoever held it:
+
+  ```
+  [xq] #13 shots (iPhone 17e) was already returned at 12:04: given back (xq sim give); nothing to give back
+  [xq] #13 shots (iPhone 17e) was already returned at 12:04: its owner (pid 4242) exited; nothing to give back
+  [xq] #13 shots (iPhone 17e) was already returned at 12:04: ran out after 60 min; nothing to give back
+  [xq] #14 shots (iPhone 17e) was already withdrawn at 12:04, before it was lent: given up (Ctrl-C); nothing to give back
+  ```
+
+  The other endings say `the agent that borrowed it exited`, `its job #12 ended`, and for a wait,
+  `its xq sim take (pid 4242) exited`. A time on another day reads `on Dec 14 at 12:04`. A number that xq never lent,
+  or one it no longer remembers (beyond the last 100), is still an error.
 
   A job's lease is returned when the job ends, and someone else's lease or wait is theirs. Both need `--force`, and
   without it `xq sim give` exits with code 1:
 
   ```
-  [xq] 13 is not borrowed or waited for (see xq sim list)
+  [xq] #99 is not borrowed or waited for (see xq sim list)
   [xq] iPhone 17e is borrowed by the job #12 MyApp UI tests; it is returned when the job ends (use --force to give it back anyway)
   [xq] iPhone 17e is lent to #13 shots, not to you (use --force to give it back anyway)
   ```
@@ -778,7 +800,10 @@ once it is held.
   agent's own wait for it when the agent's process holds no loan of it. It returns only simulators borrowed
   through the agent's own process, and answers `returned iPhone 17e (#13 <label>)` with
   `returned: [{name, udid, id}]`, or `withdrew #14 <label> (waiting for iPhone 17e)` with
-  `withdrew: [{id, name, udid}]`. Anything else is refused: a number or simulator that is neither borrowed nor
+  `withdrew: [{id, name, udid}]`. A `job` whose loan or wait has already ended is not an error either: the answer
+  says when and how (`#13 <label> (iPhone 17e) was already returned at 12:04: ran out after 60 min; nothing to give back`),
+  with `already: {id, label, name, how, reason, at, lent}`. `sim_take` with such a `job` says the same in its error.
+  Anything else is refused: a number or simulator that is neither borrowed nor
   waited for (`(see sim_list)`), one borrowed by a job (`give its turn back with give, or wait for the job`), and
   someone else's (`only the one who borrowed it gives it back`). A person can return any with
   `xq sim give --force`.

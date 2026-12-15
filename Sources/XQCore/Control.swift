@@ -182,6 +182,9 @@ public enum Control {
         if let d = s.history.last(where: { $0.id == id }) {
             return "#\(id) \(d.label) has already ended: \(Format.status(d.status)) (see xq history)"
         }
+        if let r = s.returned(id) {
+            return r.text() + " (it was " + (r.wasLent ? "a loan of" : "a wait for") + " a simulator, not a job)"
+        }
         return "#\(id) is not in the queue (see xq status)"
     }
 
@@ -221,12 +224,12 @@ public enum Control {
         return Set(prefixed.map(\.udid)).count == 1 ? prefixed : []
     }
 
-    /// The number that key names, if it is one: "#13", or "13" when a wait or a loan has that number (a longer bare
-    /// number could also be the first characters of a UDID)
+    /// The number that key names, if it is one: "#13", or "13" when a wait or a loan has that number, or had it and
+    /// has ended (a longer bare number could also be the first characters of a UDID)
     static func number(_ key: String, in s: State) -> Int? {
         if key.hasPrefix("#") { return Int(key.dropFirst()) }
         guard let n = Int(key) else { return nil }
-        return s.simWaits.contains { $0.id == n } || s.leases.contains { $0.id == n } ? n : nil
+        return s.simWaits.contains { $0.id == n } || s.leases.contains { $0.id == n } || s.returned(n) != nil ? n : nil
     }
 
     /// Why a simulator was not given back
@@ -247,15 +250,18 @@ public enum Control {
         }
     }
 
-    /// What was given back: the simulators returned, or the wait withdrawn
+    /// What was given back: the simulators returned, or the wait withdrawn. Or nothing, because the number named
+    /// had already ended: how it did
     public enum Given: Sendable {
         case returned([Lease])
         case withdrew(SimWait)
+        case already(ReturnedLoan)
 
         public var text: String {
             switch self {
             case .returned(let ls): "returned " + ls.map { "\($0.name) (\($0.holder))" }.joined(separator: ", ")
             case .withdrew(let w): "withdrew #\(w.id) \(w.label) (waiting for \(w.name))"
+            case .already(let r): r.text() + "; nothing to give back"
             }
         }
     }
@@ -280,10 +286,21 @@ public enum Control {
             }
             return .withdrew(try Lending.cancel(w.id, by: by) ?? w)
         }
-        guard !hits.isEmpty else { throw GiveRefusal.notBorrowed(key) }
+        if hits.isEmpty {
+            // A number lent (or waited for) before that has ended: not an error, so that a cleanup step that gives it
+            // back again does not look failed. Anyone may hear how it ended
+            if let n = number(key, in: st), let r = st.returned(n) { return .already(r) }
+            throw GiveRefusal.notBorrowed(key)
+        }
         if !force, let l = hits.first(where: { $0.jobId != nil }) { throw GiveRefusal.byJob(l) }
         if !force, let l = hits.first(where: { !mine($0) }) { throw GiveRefusal.someoneElse("\(l.name) is lent to \(l.holder)") }
-        try Store.update { s in s.leases.removeAll { l in hits.contains { $0.udid == l.udid && $0.id == l.id && $0.jobId == l.jobId } } }
+        let now = Date()
+        try Store.update { s in
+            for l in s.leases where hits.contains(where: { $0.udid == l.udid && $0.id == l.id && $0.jobId == l.jobId }) && l.id != nil {
+                s.noteReturned(ReturnedLoan(.given, l, by: by, at: now))
+            }
+            s.leases.removeAll { l in hits.contains { $0.udid == l.udid && $0.id == l.id && $0.jobId == l.jobId } }
+        }
         for l in hits {
             Log.sims.notice("""
                 returned \(l.name, privacy: .public) (\(l.udid, privacy: .public)), lent to \(l.holder, privacy: .public) \

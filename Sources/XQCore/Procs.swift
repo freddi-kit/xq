@@ -60,6 +60,33 @@ public struct Proc: Equatable, Sendable {
 
     static let interpreters: Set<String> = ["zsh", "bash", "sh", "python3", "python", "env", "nice", "ruby", "node"]
 
+    static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "fish"]
+
+    /// The script file a shell runs, from the shell's exact arguments: "/bin/bash Tools/shots.sh" → "Tools/shots.sh".
+    /// nil for anything else: not a shell, an interactive or login shell (no file), or a shell given its commands with
+    /// -c or -s (as an agent's command tool does for every command)
+    public static func shellScript(_ argv: [String]) -> String? {
+        guard let first = argv.first else { return nil }
+        let name = (first.hasPrefix("-") ? String(first.dropFirst()) : first) as NSString
+        guard shells.contains(name.lastPathComponent) else { return nil }
+        var i = 1
+        while i < argv.count {
+            let a = argv[i]
+            if a == "--" { return i + 1 < argv.count ? argv[i + 1] : nil }
+            if ["-o", "+o", "--rcfile", "--init-file"].contains(a) { i += 2; continue }
+            if a.hasPrefix("--") { i += 1; continue }
+            if a.hasPrefix("-") || a.hasPrefix("+") {
+                // A cluster of short options: -c (commands in an argument) and -s (commands from standard input)
+                if a.dropFirst().contains(where: { $0 == "c" || $0 == "s" }) { return nil }
+                // -eo pipefail: the option name comes next
+                i += a.count > 1 && a.hasSuffix("o") && !a.contains(" ") ? 2 : 1
+                continue
+            }
+            return a
+        }
+        return nil
+    }
+
     /// Names matched against the watch list: the command, and the name of a script run by a shell etc. (/bin/zsh Tools/uitest.sh → uitest.sh)
     public var names: [String] {
         let tokens = args.split(separator: " ").prefix(6).map { (String($0) as NSString).lastPathComponent }

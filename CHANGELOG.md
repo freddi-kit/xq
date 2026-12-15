@@ -5,6 +5,24 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Scripts are pointed to `xq sim take --owner $$`.** `xq sim take --help`, `xq guide`, the README and the docs say
+  that a script should borrow with `--owner $$`, so the loan is returned when the script exits, also when it is
+  stopped. When `xq sim take` runs without an owner from a shell that runs a script file, it says so after the loan
+  (`note noOwner: borrowed without --owner from the script shots.sh, so the loan stays if the script stops before
+  xq sim give 13. ...`). A terminal and a shell given its commands with `-c` (as an agent's command tool runs them)
+  hear nothing; a loan without an owner still does not follow the shell that borrowed it.
+
+### Changed
+- **Giving back a loan that has already ended says what became of it, and is not an error.** `xq sim give 13` and
+  the MCP tool `sim_give` for a number whose loan was already returned answered `13 is not borrowed or waited for`
+  with exit code 1, which left a cleanup step looking failed. Now they exit 0 and say when and how it ended:
+  `#13 shots (iPhone 17e) was already returned at 12:04: its owner (pid 4242) exited; nothing to give back` (or
+  `given back (xq sim give)`, `ran out after 60 min`, `its job #12 ended`, and for a wait that was never lent,
+  `was already withdrawn at 12:04, before it was lent`). `sim_give` answers with `already: {id, label, name, how,
+  reason, at, lent}`, and `sim_take` with such a `job` says the same. The state file keeps the last 100 such endings
+  in `returnedLoans` (older state files read as before). A number xq never lent is still an error.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed
