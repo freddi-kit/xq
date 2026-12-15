@@ -323,7 +323,7 @@ The agent then has these tools:
 |---|---|
 | `status` | The same as `xq status`, as text and as JSON (the object of `xq status --json`, as structured content): the machine, running and waiting jobs and why the first one waits, waits to borrow a simulator (`simulatorWaits`), how many run and wait (`counts`), programs outside xq, simulators, recent jobs. What gave no answer in time is named in `late`; `fast` is `xq status --fast`. Under the `agent` policy, it starts with what waits for an admit (JSON: `waitingForAdmit`) |
 | `wait_for_admit` | Under the `agent` policy, wait (up to `wait` seconds) until something of the agent's waits for an admit, something ends while it does, or something of the agent's starts, ends or leaves the queue; the same as `xq wait --admit` |
-| `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, and the full `ctx` |
+| `explain` | Why a job waits: the rule that stops it, what the policy and the built-in rule say, which `autoAdmit` rule matches it (under the `agent` policy), and the full `ctx` |
 | `history` | Finished jobs |
 | `admit`, `hold`, `release` | Let a job past the room check, keep it waiting with a reason, or undo either |
 | `guide` | How to work through xq (the same as `xq guide`) |
@@ -347,7 +347,11 @@ to admit; it tells the agent what waits for an admit and what changed. The agent
 ends or a simulator is given back while something waits, or when a job, turn or simulator wait of the agent's starts,
 is lent its simulator, ends or leaves the queue (whether or not it ever waited for an admit); the agent reads `explain` and `status`, then admits, holds, or waits again
 with the cursor from the answer. `xq status`, the MCP tool `status` and the menu bar (**Needs an admit**) show what
-waits for an admit too. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
+waits for an admit too. When the agent's decision is always the same, it (or you) can write it down as rules in
+`policyOptions.autoAdmit` (label, free memory, memory pressure, thermal state, how many run): xq then admits what a
+rule matches and records it as `admitted (rule: <name>)`, and the rest waits for an admit as before; xq has no rules of
+its own. Set `agentTimeoutSeconds` to let the `cores` rule decide when no answer comes. See
+[Rules that admit by themselves](docs/policies.md#rules-that-admit-by-themselves-autoadmit),
 [Knowing what waits for an admit](docs/policies.md#knowing-what-waits-for-an-admit) and
 [Admit and hold](docs/policies.md#admit-and-hold).
 

@@ -56,8 +56,9 @@ final class SettingsModel {
         configPath = (Store.configURL.path as NSString).abbreviatingWithTildeInPath
         source = active.source
         projectPath = Settings.current.projectConfigURL.map { ($0.path as NSString).abbreviatingWithTildeInPath }
-        rows = ConfigKeys.rows(Store.config())
-        unknown = ConfigKeys.unknown(Store.rawConfig())
+        let raw = Store.rawConfig()
+        rows = ConfigKeys.rows(Store.config(), raw: raw)
+        unknown = ConfigKeys.unknown(raw)
     }
 
     func open() {

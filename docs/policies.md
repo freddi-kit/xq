@@ -42,7 +42,7 @@ compare policies on real work.
 |---|---|---|
 | `cores` | built-in, default | One more job when the CPU cores used by builds and simulators leave room for another job, memory has room and the Mac is not hot. Tuned with `squeeze`, `coreLimit`, `cpuScope` and `discountOwnJobs` (see [configuration](configuration.md)). |
 | `sims` | built-in | How many jobs fit is decided by memory. Each job is roughly "a build plus one simulator". Also checks memory pressure, heat and a start-up pause. CPU is not checked. |
-| `agent` | built-in | Beyond `slots`, a job starts only when an agent (the MCP tool `admit`) or a person (`xq admit`) admits it. With `agentTimeoutSeconds`, the `cores` rule decides after that many seconds. See [The `agent` policy](#the-agent-policy). |
+| `agent` | built-in | Beyond `slots`, a job starts only when an agent (the MCP tool `admit`) or a person (`xq admit`) admits it. Rules you write in `policyOptions.autoAdmit` can admit for you. With `agentTimeoutSeconds`, the `cores` rule decides after that many seconds. See [The `agent` policy](#the-agent-policy). |
 | `recommended` | script | Like `sims`, and also checks the cores used by builds and simulators. Options: `maxJobs`, `coreLimit` (default 1.5 × cores), `rampSeconds` (20), `maxThermal` (1). |
 | `eager` | script | As many jobs as memory allows. No start-up pause and no CPU check. |
 | `one-at-a-time` | script | Never more than `slots`. |
@@ -240,7 +240,75 @@ time left, for example `, or the built-in rule decides in 1 min`.
 { "policy": "agent", "agentTimeoutSeconds": 120 }
 ```
 
-A simulator to boot for a loan waits for an admit in the same way, beyond `slots`: see the next section.
+A simulator to boot for a loan waits for an admit in the same way, beyond `slots`: see
+[Booting a simulator for a loan](#booting-a-simulator-for-a-loan).
+
+### Rules that admit by themselves: `autoAdmit`
+
+An agent that watches for admits for hours often makes the same decision every time: "when at least 10 GB is free,
+memory pressure is normal and the Mac is not hot, admit it, up to four at once". Write that down once, and xq applies
+it instead of waiting for the agent:
+
+```json
+{
+  "policy": "agent",
+  "policyOptions": {
+    "autoAdmit": [
+      { "label": "MyApp UI test", "minAvailableGB": 10, "maxMemoryPressure": "normal", "maxThermal": "fair", "maxRunning": 4 },
+      { "name": "screenshots", "kind": "boot", "maxRunning": 3, "minSecondsSinceStart": 60 }
+    ]
+  }
+}
+```
+
+xq still does not decide by itself. It has no rules of its own and no defaults: without `autoAdmit`, nothing is
+admitted by itself, and whatever no rule matches waits for an admit exactly as before. A person or an agent writes
+the rules (in the config file, or in a project's `.xq/config.json`, since `policyOptions` is merged key by key); xq
+only checks them. They apply only under the `agent` policy, and only where it waits for an admit: beyond `slots`, at
+the head of the queue (or for a boot, once the simulator is free and its turn has come), and before
+`agentTimeoutSeconds` runs out. Other policies, scripts included, never read them.
+
+Each rule is an object of conditions. Every condition it has must hold; a condition left out is not checked. The
+rules are checked in order, and the first one that matches admits.
+
+| Key | The rule matches when |
+|---|---|
+| `name` | (Not a condition.) The name shown in the admit: `admitted (rule: <name>)`. Default: the `label`, or `rule <n>` |
+| `label` | The label starts with this text |
+| `project` | The project is this (the name of the folder the job or turn was started in). A simulator boot has no project, so it never matches |
+| `kind` | It is one of these: `job` (`xq run`), `turn` (`xq take`, the MCP tool `take`), `boot` (the boot of a simulator for a loan: `xq sim take`, the MCP tool `sim_take`). A text or a list. Without it, the rule is for all three |
+| `minAvailableGB` | At least this much memory is available, in GB (the `GB free` of `xq status`) |
+| `maxMemoryPressure` | macOS memory pressure is at most this: `normal`, `warning` or `critical` |
+| `maxThermal` | The thermal state is at most this: `nominal`, `fair`, `serious` or `critical` (or `0` to `3`). The words `xq status` uses work too: `normal`, `warm`, `hot`, `very hot` |
+| `maxRunning` | Fewer than this many run now, counted as for `slots` (jobs and turns in xq, and watched programs outside it), so at most this many run once it starts |
+| `minSecondsSinceStart` | The last job or turn started (for a boot: or the last simulator was lent to boot) at least this many seconds ago, so that its load shows before the next one comes. Memory figures lag behind a start: without this, a rule can let several in within seconds, up to `maxRunning` |
+
+A rule that cannot be read never matches: an unknown key (a typo such as `minAvailableGb`), a value of the wrong
+kind, or an entry that is not an object. So a mistake can only make xq admit less, never more. `explain` says what is
+wrong with it, and so does `xq policy check`.
+
+An admit by a rule is recorded like any other admit. The job's decision is `admitted (rule: MyApp UI test): 12.3 GB
+free, memory pressure normal, thermal normal, 2 running` (the figures the rule checked), in `xq status` (and its
+JSON's `decision`, with `by` set to `rule: MyApp UI test`), in the log, and in the history as the policy
+`agent (rule: MyApp UI test)`. A simulator lent to boot by a rule keeps the admit too. `wait_for_admit` and
+`xq wait --admit` tell it as a change of the caller's items:
+`#31 MyApp UI test started (admitted (rule: MyApp UI test): 12.3 GB free, memory pressure normal, thermal normal, 2 running)`,
+or `#33 MyApp screenshots: iPhone 17e is lent to it (admitted (rule: screenshots): 1 running)`. Something a rule
+admits never shows as waiting for an admit, since it starts at its waiter's next check (every 2 seconds).
+
+`explain` (the MCP tool) says which rule matches the job, or why none does:
+
+```
+auto-admit: rule MyApp UI test matches (12.3 GB free, memory pressure normal, thermal normal, 2 running): it is admitted beyond slots once nothing else stops it
+auto-admit: no rule matches (MyApp UI test: 8.2 GB free (at least 10 needed); screenshots: it is a job, and the rule is for boot): beyond slots it waits for an admit
+```
+
+`xq status` names how many rules there are (`policy: agent (...beyond slots 1); auto-admit rules: 2`), and the menu
+bar's Settings window shows `policyOptions` as written.
+
+The rules are read from the config as the process that moves the job sees it: its own `xq run`, `xq take` or
+`xq sim take` (in the folder it was started in), or the MCP server for `take` and `sim_take`. Rules in your own config
+file apply everywhere; rules in a project's `.xq/config.json` apply to the jobs started in that project.
 
 ## Booting a simulator for a loan
 
@@ -263,7 +331,9 @@ Then booting it is let in like one more job:
   - `cores` and `sims` use the same checks as for a job (thermal state, free CPU, free memory, memory pressure),
     with a simulator's estimate of 1 core and 2 GB instead of a job's, and the ramp-up pause, which also counts
     the last simulator booted for a loan;
-  - `agent` waits for an admit, and `agentTimeoutSeconds` counts from when the wait first asked for one;
+  - `agent` waits for an admit, unless a rule in `policyOptions.autoAdmit` matches it (`kind` `boot`, or a rule
+    without `kind`; see [Rules that admit by themselves](#rules-that-admit-by-themselves-autoadmit)). `maxBootedSimulators`
+    still applies. `agentTimeoutSeconds` counts from when the wait first asked for one;
   - a script is asked with `ctx.job.kind` set to `"simulator"`. It may return nothing to leave it to the built-in
     rule, as for a job.
 

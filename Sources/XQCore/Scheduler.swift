@@ -154,11 +154,20 @@ public enum Scheduler {
     /// Up to slots jobs always run. Beyond that, up to maxSlots, one more is admitted only when the machine has room.
     /// Always enforced: queue order, --solo, the same DerivedData, simulator leases, and a hold. An admit skips the room
     /// check only (the policy, maxSlots, ramp-up and the machine). The agent policy waits for an admit beyond slots,
-    /// or for agentTimeoutSeconds, after which the built-in rule (cores) decides
+    /// or for agentTimeoutSeconds, after which the built-in rule (cores) decides; a rule in policyOptions.autoAdmit
+    /// that matches lets it past as an admit would (admission tells which)
     public static func blocker(for id: Int, state s: State, procs: ProcTable, config: Config,
                                resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
                                now: Date = Date()) -> Blocker? {
-        guard let job = s.jobs.first(where: { $0.id == id }) else { return nil }
+        admission(for: id, state: s, procs: procs, config: config, resources: resources, policy: policy, now: now).blocker
+    }
+
+    /// blocker, and the auto-admit rule that lets the job past the room check under the agent policy (nil when none
+    /// was needed, or something else stops the job: then nothing is admitted). Turn.advance records it as the job's admit
+    public static func admission(for id: Int, state s: State, procs: ProcTable, config: Config,
+                                 resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
+                                 now: Date = Date()) -> (blocker: Blocker?, rule: AutoAdmit.Match?) {
+        guard let job = s.jobs.first(where: { $0.id == id }) else { return (nil, nil) }
         // First come, first served (nobody overtakes a job waiting for a simulator either), except a job that waits
         // for a simulator lent to this job's own script or shell: that loan ends only after this job, so waiting
         // behind it would never end. This job does not use that simulator, so nobody shares it
@@ -169,59 +178,80 @@ public enum Scheduler {
                     && [l.ownerPid, l.taker].contains { $0.map(mine.contains) == true }
             }
         }
-        if let first = s.waiting.first(where: { $0.id == id || !waitsForMyLoan($0) }), first.id != id { return .ahead(first) }
+        if let first = s.waiting.first(where: { $0.id == id || !waitsForMyLoan($0) }), first.id != id { return (.ahead(first), nil) }
         // A hold keeps the job (and those behind it) waiting until it is admitted or released
-        if let d = job.decision, d.kind == .hold { return .held(id, d) }
+        if let d = job.decision, d.kind == .hold { return (.held(id, d), nil) }
         let running = s.running
         let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
         // Outside xq, a script and the xcodebuild inside it count as one
         let foreignRoots = procs.roots(of: foreign)
-        if let j = running.first(where: \.solo) { return .solo(j) }
+        if let j = running.first(where: \.solo) { return (.solo(j), nil) }
         let occupied = running.count + foreignRoots.count
         let cap = max(1, config.slots)
-        if job.solo, occupied > 0 { return .full(running, foreign, cap) }
+        if job.solo, occupied > 0 { return (.full(running, foreign, cap), nil) }
         let exclusive = config.exclusiveDerivedData
-        if let j = running.first(where: { $0.clashes(with: job, exclusiveDerivedData: exclusive) }) { return .sameProject(j) }
+        if let j = running.first(where: { $0.clashes(with: job, exclusiveDerivedData: exclusive) }) { return (.sameProject(j), nil) }
         if let p = foreign.first(where: {
             $0.derivedDataPath.map { ($0 as NSString).standardizingPath } == job.projectKey
                 && !XcodeAction.mayShare($0.readsProductsOnly, $0.isTest, job.readsProductsOnly, job.isTest, exclusive: exclusive)
         }) {
-            return .sameProjectForeign(p)
+            return (.sameProjectForeign(p), nil)
         }
-        if occupied >= cap, !job.admitted, let b = roomBlocker(job, state: s, procs: procs, config: config, resources: resources,
-                                                               policy: policy, running: running, foreign: foreign,
-                                                               foreignRoots: foreignRoots, now: now) {
-            return b
+        var rule: AutoAdmit.Match?
+        if occupied >= cap, !job.admitted {
+            let room = roomBlocker(job, state: s, procs: procs, config: config, resources: resources, policy: policy,
+                                   running: running, foreign: foreign, foreignRoots: foreignRoots, now: now)
+            if let b = room.blocker { return (b, nil) }
+            rule = room.rule
         }
         for u in job.sims {
-            if let l = s.leases.first(where: { $0.udid == u && $0.jobId != id }) { return .simLeased(l) }
-            if let w = s.simWaits.first(where: { $0.udid == u && $0.id < job.id }) { return .simWaited(w) }
+            if let l = s.leases.first(where: { $0.udid == u && $0.jobId != id }) { return (.simLeased(l), nil) }
+            if let w = s.simWaits.first(where: { $0.udid == u && $0.id < job.id }) { return (.simWaited(w), nil) }
         }
         // A loan it uses as it is: only while xq shuts it down (then the job boots it once that is done)
         for u in job.loans {
-            if let l = s.leases.first(where: { $0.udid == u && $0.shutdown }) { return .simLeased(l) }
+            if let l = s.leases.first(where: { $0.udid == u && $0.shutdown }) { return (.simLeased(l), nil) }
         }
-        return nil
+        return (nil, rule)
     }
 
-    /// Beyond slots: whether the policy (or the built-in rule) says there is room for this job
+    /// Beyond slots: whether the policy (or the built-in rule) says there is room for this job. Under the agent
+    /// policy, the auto-admit rule that lets it in instead of an admit, if one matches
     static func roomBlocker(_ job: Job, state s: State, procs: ProcTable, config: Config, resources: () -> Resources,
-                            policy: Policy.Decision?, running: [Job], foreign: [Proc], foreignRoots: [Proc], now: Date) -> Blocker? {
+                            policy: Policy.Decision?, running: [Job], foreign: [Proc], foreignRoots: [Proc],
+                            now: Date) -> (blocker: Blocker?, rule: AutoAdmit.Match?) {
         // Custom policy: the script decides anything beyond slots
-        if let p = policy { return p.allow ? nil : .policy(p.reason) }
+        if let p = policy { return (p.allow ? nil : .policy(p.reason), nil) }
         let occupied = running.count + foreignRoots.count
-        if let b = agentBlocker(job.id, since: job.agentWaitSince, config: config, now: now) { return b }
+        let youngest = (running.compactMap { $0.started.map { now.timeIntervalSince($0) } } + foreignRoots.map { Double($0.elapsed) }).min()
+        if let b = agentBlocker(job.id, since: job.agentWaitSince, config: config, now: now) {
+            guard !config.autoAdmit.isEmpty else { return (b, nil) }
+            let facts = AutoAdmit.Facts(kind: job.isTake ? "turn" : "job", label: job.label, project: job.project,
+                                        resources: resources(), running: occupied, sinceStart: youngest)
+            if let m = AutoAdmit.verdict(config.autoAdmit, facts).match { return (nil, m) }
+            return (b, nil)
+        }
         let machine = resources()
         let top = Planner.capacity(config: config, resources: machine, history: s.history).slots
-        if occupied >= top { return .full(running, foreign, top) }
+        if occupied >= top { return (.full(running, foreign, top), nil) }
         // Extra slots: once the last started job has ramped up, decide by looking at the machine
-        let youngest = (running.compactMap { $0.started.map { now.timeIntervalSince($0) } } + foreignRoots.map { Double($0.elapsed) }).min()
-        if let y = youngest, y < config.rampSeconds { return .ramp(Int((config.rampSeconds - y).rounded(.up))) }
+        if let y = youngest, y < config.rampSeconds { return (.ramp(Int((config.rampSeconds - y).rounded(.up))), nil) }
         let e = Planner.estimate(for: job, history: s.history, config: config, resources: machine)
         let own = config.discountOwnJobs ? ownCores(state: s, procs: procs) : 0
         let builds = Planner.buildsOnly(config) ? buildCores(state: s, procs: procs, foreignRoots: foreignRoots) : 0
-        if let why = Planner.shortage(e, config: config, resources: machine, ownCores: own, buildCores: builds) { return .resources(why) }
-        return nil
+        if let why = Planner.shortage(e, config: config, resources: machine, ownCores: own, buildCores: builds) { return (.resources(why), nil) }
+        return (nil, nil)
+    }
+
+    /// What the auto-admit rules see for a job or turn now (explain): its kind, label and project, the machine, how
+    /// many run (as slots count them) and how long ago the last one started
+    public static func autoAdmitFacts(for job: Job, state s: State, procs: ProcTable, config: Config, resources: Resources,
+                                      now: Date = Date()) -> AutoAdmit.Facts {
+        let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
+        let roots = procs.roots(of: foreign)
+        let youngest = (s.running.compactMap { $0.started.map { now.timeIntervalSince($0) } } + roots.map { Double($0.elapsed) }).min()
+        return AutoAdmit.Facts(kind: job.isTake ? "turn" : "job", label: job.label, project: job.project, resources: resources,
+                               running: s.running.count + roots.count, sinceStart: youngest)
     }
 
     /// Under the agent policy: waiting for an agent or a person to admit number id (since: when it first waited).
@@ -250,28 +280,47 @@ public enum Scheduler {
     public static func bootBlocker(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
                                    resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
                                    now: Date = Date()) -> Blocker? {
-        guard boots(w, sims: sims), !w.admitted else { return nil }
+        bootAdmission(w, state: s, procs: procs, config: config, sims: sims, resources: resources, policy: policy, now: now).blocker
+    }
+
+    /// bootBlocker, and the auto-admit rule that lets the boot happen under the agent policy instead of an admit
+    /// (nil when none was needed). maxBootedSimulators still applies: a rule only stands in for an admit
+    public static func bootAdmission(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
+                                     resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
+                                     now: Date = Date()) -> (blocker: Blocker?, rule: AutoAdmit.Match?) {
+        guard boots(w, sims: sims), !w.admitted else { return (nil, nil) }
         if let limit = config.maxBootedSimulators {
             let booting = s.leases.filter { l in l.boot && sims.first { $0.udid == l.udid }?.booted == false }.count
             let n = sims.filter(\.booted).count + booting
-            if n >= limit { return .booted(n, limit) }
+            if n >= limit { return (.booted(n, limit), nil) }
         }
         let running = s.running
         let foreign = procs.foreign(watch: config.watch, managedRoots: managedRoots(s), waiters: waiters(s))
         let foreignRoots = procs.roots(of: foreign)
-        if running.count + foreignRoots.count < max(1, config.slots) { return nil }
-        if let p = policy { return p.allow ? nil : .policy(p.reason) }
-        if let b = agentBlocker(w.id, since: w.agentWaitSince, config: config, now: now) { return b }
-        let machine = resources()
+        if running.count + foreignRoots.count < max(1, config.slots) { return (nil, nil) }
+        if let p = policy { return (p.allow ? nil : .policy(p.reason), nil) }
         let youngest = (running.compactMap { $0.started.map { now.timeIntervalSince($0) } } + foreignRoots.map { Double($0.elapsed) }
             + s.leases.filter(\.boot).map { now.timeIntervalSince($0.since) }).min()
-        if let y = youngest, y < config.rampSeconds { return .ramp(Int((config.rampSeconds - y).rounded(.up))) }
+        if let b = agentBlocker(w.id, since: w.agentWaitSince, config: config, now: now) {
+            guard !config.autoAdmit.isEmpty else { return (b, nil) }
+            let facts = autoAdmitFacts(boot: w, resources: resources(), running: running.count + foreignRoots.count,
+                                       sinceStart: youngest)
+            if let m = AutoAdmit.verdict(config.autoAdmit, facts).match { return (nil, m) }
+            return (b, nil)
+        }
+        let machine = resources()
+        if let y = youngest, y < config.rampSeconds { return (.ramp(Int((config.rampSeconds - y).rounded(.up))), nil) }
         let own = config.discountOwnJobs ? ownCores(state: s, procs: procs) : 0
         let builds = Planner.buildsOnly(config) ? buildCores(state: s, procs: procs, foreignRoots: foreignRoots) : 0
         if let why = Planner.shortage(Planner.boot, config: config, resources: machine, ownCores: own, buildCores: builds) {
-            return .resources(why)
+            return (.resources(why), nil)
         }
-        return nil
+        return (nil, nil)
+    }
+
+    /// What the auto-admit rules see for the boot of wait w's simulator: kind boot, its label, no project
+    static func autoAdmitFacts(boot w: SimWait, resources: Resources, running: Int, sinceStart: Double?) -> AutoAdmit.Facts {
+        AutoAdmit.Facts(kind: "boot", label: w.label, project: nil, resources: resources, running: running, sinceStart: sinceStart)
     }
 
     /// What the built-in rule alone says about booting wait w's simulator, without its admit: ctx.builtin of a policy

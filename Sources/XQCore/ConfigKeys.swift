@@ -34,7 +34,8 @@ public enum ConfigKeys {
             meaning: "Decides whether one more job fits beyond slots, and whether a simulator may be booted for a loan: "
                 + "cores, sims, agent, or a policy script"),
         Key(name: "policyOptions", group: "Queue", defaultText: "none",
-            meaning: "Free-form options for policy scripts (ctx.config.policyOptions)"),
+            meaning: "Free-form options for policy scripts (ctx.config.policyOptions), and autoAdmit: rules that admit "
+                + "a job, a turn or a simulator boot by themselves under the agent policy"),
         Key(name: "agentTimeoutSeconds", group: "Queue", defaultText: "0",
             meaning: "With the agent policy: after this many seconds without an admit or a hold, the cores rule decides. "
                 + "0 waits for an agent forever"),
@@ -78,11 +79,15 @@ public enum ConfigKeys {
             meaning: "The most simulators booted at once. Beyond it, booting one for a loan waits"),
     ]
 
-    /// Every key with its value in config (the config in use)
-    public static func rows(_ config: Config) -> [Row] {
+    /// Keys that Config does not hold as they are written: their value comes from the config file as JSON
+    static let rawKeys: Set<String> = ["policyOptions"]
+
+    /// Every key with its value in config (the config in use). raw: the config as JSON (Store.rawConfig), for the keys
+    /// Config does not hold as written (policyOptions)
+    public static func rows(_ config: Config, raw: [String: Any] = [:]) -> [Row] {
         let used = json(config), defaults = json(Config())
         return all.map { k in
-            let value = used[k.name].map(text)
+            let value = rawKeys.contains(k.name) ? raw[k.name].map(text) : used[k.name].map(text)
             return Row(key: k, value: value ?? k.defaultText, changed: value != defaults[k.name].map(text))
         }
     }

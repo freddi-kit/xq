@@ -232,6 +232,9 @@ public struct Lease: Codable, Equatable, Sendable {
     /// Held by xq while it shuts the simulator down: a job that uses it (named, or as one of its Job.loans) waits until
     /// it is done, then boots it
     public var shutdown = false
+    /// Lent to boot after an admit: by someone (xq admit, the MCP tool admit, the menu) or by an auto-admit rule
+    /// (AutoAdmit). wait_for_admit says it when it tells that the simulator was lent
+    public var decision: Job.Decision?
 
     public init(udid: String, name: String, label: String, jobId: Int? = nil, until: Date? = nil, since: Date = Date(),
                 ownerPid: Int32? = nil, id: Int? = nil, agent: Bool = false, taker: Int32? = nil, boot: Bool = false,
@@ -268,6 +271,7 @@ public struct Lease: Codable, Equatable, Sendable {
         taker = try c.decodeIfPresent(Int32.self, forKey: .taker)
         boot = try c.decodeIfPresent(Bool.self, forKey: .boot) ?? false
         shutdown = try c.decodeIfPresent(Bool.self, forKey: .shutdown) ?? false
+        decision = try? c.decodeIfPresent(Job.Decision.self, forKey: .decision)
     }
 }
 
@@ -485,6 +489,16 @@ public struct Config: Codable, Equatable, Sendable {
     /// Off: tests (xcodebuild test, test-without-building, and other commands run with --sim) may share it too,
     /// at the risk of two tests that build first colliding on the build database
     public var exclusiveDerivedData = true
+    /// For the agent policy: rules that admit a job, a turn or a simulator boot by themselves, written under
+    /// policyOptions.autoAdmit (AutoAdmit). Empty: nothing is admitted by itself. Read from policyOptions, so it is not
+    /// a key of its own (not in CodingKeys)
+    public var autoAdmit: [AutoAdmit.Rule] = []
+
+    enum CodingKeys: String, CodingKey {
+        case slots, maxSlots, jobCores, jobGB, reserveGB, maxThermal, rampSeconds, nice, watch, neverUse, keepBooted,
+             maxBootedSimulators, leaseMinutes, idleShutdownMinutes, idleShutdownIgnoresIdb, idleShutdownWhileWaiting,
+             squeeze, coreLimit, discountOwnJobs, cpuScope, policy, agentTimeoutSeconds, exclusiveDerivedData
+    }
 
     public init() {}
 
@@ -515,6 +529,7 @@ public struct Config: Codable, Equatable, Sendable {
         policy = try c.decodeIfPresent(String.self, forKey: .policy)
         agentTimeoutSeconds = max(0, try c.decodeIfPresent(Double.self, forKey: .agentTimeoutSeconds) ?? d.agentTimeoutSeconds)
         exclusiveDerivedData = try c.decodeIfPresent(Bool.self, forKey: .exclusiveDerivedData) ?? d.exclusiveDerivedData
+        autoAdmit = AutoAdmit.rules(from: decoder)
     }
 }
 

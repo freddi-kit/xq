@@ -21,7 +21,9 @@ public enum XQMCP {
         waits. admit, hold, release, front and cancel change the queue for everyone on this Mac, and policy_use and \
         config_use change the settings for everyone: use them with care, and only for jobs you were asked to manage. \
         Under the agent policy, every job beyond `slots` waits until you (or a person) admit it: wait_for_admit \
-        tells you when something of yours waits for an admit or something changes, and you decide.
+        tells you when something of yours waits for an admit or something changes, and you decide. A decision that \
+        is the same every time can be written down as a rule in policyOptions.autoAdmit (see the guide); xq has \
+        none of its own.
         """
 
     /// Who made a change, as shown in xq status and the log
@@ -142,7 +144,8 @@ public enum XQMCP {
             Why a waiting job waits: the rule that stops it now, what it would wait for at the head of the queue, what \
             the policy in use and the built-in rule say, the machine (CPU now and over the last minute), and the full \
             `ctx` a policy script gets (machine, usage, estimate, running jobs, programs outside xq, slots, config). \
-            Without `job`, explains the head of the queue.
+            Under the agent policy, also which rule in policyOptions.autoAdmit matches the job, or why none does \
+            (`autoAdmit`). Without `job`, explains the head of the queue.
             """,
              inputSchema: schema(["job": job]), annotations: readOnly),
         waitForAdmitTool,
@@ -154,7 +157,8 @@ public enum XQMCP {
             and xq still never overlaps jobs that write the same DerivedData, never lends a simulator twice, and \
             keeps --solo jobs alone. Refused while one of the job's simulators is lent to someone else (admit it \
             once the simulator is free). Replaces a hold. Under the agent policy, every job beyond `slots` needs this \
-            to start, and wait_for_admit tells you when one of yours waits for it. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
+            to start (unless a rule in policyOptions.autoAdmit matches it), and wait_for_admit tells you when one of \
+            yours waits for it. Undo with release. `job` may also be the number of a wait to borrow a simulator (sim_take, xq \
             sim take): it may then boot the simulator without the room check, which under the agent policy it needs \
             to boot one beyond `slots`.
             """,
@@ -436,10 +440,19 @@ public enum XQMCP {
                 lines.append("at the head of the queue it would " + (atHead.map { "wait: \($0.text)" } ?? "start"))
             }
             if let d = job.decision { lines.append(d.text) }
+            if Policy.byAgent(config) {
+                let line = AutoAdmit.explain(job, state: state, procs: procs, config: config, resources: resources, now: now)
+                lines.append(line.text)
+                json["autoAdmit"] = line.json
+            }
         } else {
             json["job"] = NSNull()
             json["waiting"] = 0
             lines.append("nothing is waiting. For a job that comes now:")
+            if Policy.byAgent(config) {
+                lines.append("auto-admit: " + AutoAdmit.summary(config.autoAdmit))
+                json["autoAdmit"] = ["rules": config.autoAdmit.count] as [String: Any]
+            }
         }
         // What the machine is like, and what the last minute of CPU samples says (facts, not advice)
         lines.append("machine: " + resources.text)
@@ -497,6 +510,7 @@ public enum XQMCP {
         case .builtin:
             if Policy.byAgent(config) {
                 "an agent or a person admits each job, and each simulator to boot for a loan, beyond slots"
+                    + (config.autoAdmit.isEmpty ? "" : ", unless a rule in policyOptions.autoAdmit matches")
                     + (config.agentTimeoutSeconds > 0 ? String(format: " (the built-in rule decides after %g s)", config.agentTimeoutSeconds) : "")
             } else if Policy.isCustom(config) {
                 "not asked (the job is admitted or held), or it returned nothing (the built-in rule decides)"

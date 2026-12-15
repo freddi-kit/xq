@@ -103,6 +103,23 @@ public enum AgentGuide {
         5. Call wait_for_admit again with the `cursor` from its last answer (`xq wait --admit --cursor ...`), so that \
         the same picture is not answered again. Stop when nothing of yours waits.
 
+        When your decision is the same every time ("when at least 10 GB is free, memory pressure is normal and the \
+        Mac is not hot, admit it, up to four at once"), write it down as a rule instead of watching for it, in \
+        `policyOptions.autoAdmit` of the config:
+
+            "policyOptions": { "autoAdmit": [
+              { "label": "MyApp UI test", "minAvailableGB": 10, "maxMemoryPressure": "normal",
+                "maxThermal": "fair", "maxRunning": 4, "minSecondsSinceStart": 60 } ] }
+
+        A rule may also have `name`, `project`, and `kind` (`job`, `turn` or `boot`); a condition left out is not \
+        checked, and a rule with an unknown key never matches. xq has no rules of its own: it admits only what a \
+        rule matches, records it as `admitted (rule: <name>): <figures>`, and wait_for_admit reports it as a \
+        change (`#31 MyApp UI test started (admitted (rule: MyApp UI test): ...)`). Whatever no rule matches waits \
+        for an admit as before, and explain says which rule matches a job or why none does. A rule in your user \
+        config (`xq config path`) applies to every matching job on this Mac, so give it a label only your work \
+        uses; one in a project's `.xq/config.json` applies to jobs started in that project. Write rules only when \
+        the person you work for agrees, as for any setting.
+
         status (and `xq status`) also starts with the line `Waiting for an admit: ...` (`waitingForAdmit` in \
         its JSON). That line, like the rest of status, covers everyone's items, so status has no `all`; only the \
         wait tells yours from others'. Yours are the jobs, turns, \
@@ -113,12 +130,14 @@ public enum AgentGuide {
 
         - Change only your own jobs. admit, hold, release, front and cancel act on everyone's queue; use them on \
         other jobs only when the person you work for asks.
-        - Under the agent policy, a job beyond the slots (your take too) waits until someone admits it. You judge, \
-        from explain and status; xq only tells you what waits and what changed (wait_for_admit).
+        - Under the agent policy, a job beyond the slots (your take too) waits until someone admits it, or a rule \
+        someone wrote in `policyOptions.autoAdmit` matches it. You judge, from explain and status; xq only tells you \
+        what waits and what changed (wait_for_admit).
         - status answers within a few seconds, however busy the Mac is. What it could not learn in time is named in \
         `late` (and in the text: `CPU unknown (took too long)`, `ps took too long`, simulators `as of` some time \
         ago). Do not admit on such a status: explain waits for real answers.
-        - policy_use and config_use change the settings for everyone: only when asked.
+        - policy_use and config_use change the settings for everyone, and so does a rule in the user config: only \
+        when asked.
         - If xq is missing or does not work, say so. Do not run xcodebuild or use simulators without it.
         """
 }

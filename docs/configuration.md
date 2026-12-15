@@ -77,7 +77,8 @@ XQ_CONFIG=night xq run -- xcodebuild -scheme MyApp test   # one process only
 xq config path         # the path of your config file in use
 ```
 
-Unknown keys are kept. Put your own keys under `"policyOptions"` for policy scripts to read.
+Unknown keys are kept. Put your own keys under `"policyOptions"` for policy scripts to read. `policyOptions.autoAdmit`
+is read by xq itself, for the `agent` policy (see [Rules that admit by themselves](policies.md#rules-that-admit-by-themselves-autoadmit)).
 
 ### Seeing the config in use
 
@@ -121,7 +122,7 @@ xq writes its log to Apple's unified logging, not to a file. See [Debugging](how
 | `slots` | `1` | Jobs that may always run at once. A watched program outside xq counts as one |
 | `maxSlots` | automatic | Upper limit on jobs at once (for the built-in policies). When it is reached, `xq status` says `no room for one more: 2 of at most 2 jobs at once are running` |
 | `policy` | `cores` | Decides whether one more job fits beyond `slots`, and whether a simulator may be booted for a loan (see [Booting a simulator for a loan](policies.md#booting-a-simulator-for-a-loan)): `cores`, `sims`, `agent` (an agent or a person admits each job, and each simulator to boot for a loan, see [the `agent` policy](policies.md#the-agent-policy)), the name of a policy script, or a path to a `.js` file (see [policies](policies.md#finding-a-policy)). `XQ_POLICY` overrides it |
-| `policyOptions` | none | Free-form options for policy scripts (`ctx.config.policyOptions`) |
+| `policyOptions` | none | Free-form options for policy scripts (`ctx.config.policyOptions`). One key of it is xq's own: `autoAdmit`, rules that admit a job, a turn or a simulator boot by themselves under the `agent` policy (see [Rules that admit by themselves](policies.md#rules-that-admit-by-themselves-autoadmit)). The Settings window shows it as written |
 | `agentTimeoutSeconds` | `0` | With the `agent` policy: after this many seconds without an admit or a hold, the built-in `cores` rule decides for the job. `0` waits for an agent forever |
 | `exclusiveDerivedData` | `true` | `true`: a DerivedData folder (the `-derivedDataPath`, or without one the folder the job was started in) is used by one job at a time. Only two `xcodebuild test-without-building` jobs, which only read the build products, may share it. `false`: test jobs may share it with each other too. A test job is an `xcodebuild` whose only actions are `test`, `test-without-building` or both, or any other command run with `--sim` (for example a UI test script such as `scripts/uitest.sh`). `xcodebuild build` stays a build even with `--sim`. A build still gets the folder to itself: a test waits for a build, and a build waits for tests. The same goes for an `xcodebuild` outside xq with the same `-derivedDataPath`. On by default because two tests that build first (`xcodebuild test`, or scripts that run `build-for-testing` first) can collide on Xcode's build database when they build at the same moment |
 | `nice` | `10` | `nice` value for commands (0 for none; `xq run --no-nice` per job) |

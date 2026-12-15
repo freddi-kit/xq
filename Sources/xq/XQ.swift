@@ -96,7 +96,9 @@ struct WaitCommand: AsyncParsableCommand {
             --cursor), and exits 0. Without --cursor, it returns at once if something already waits. Yours are the \
             items started under the first process above this one that is not a shell: the agent, for a command an \
             agent runs; the terminal's login (one tab) or tmux, for a person. --owner names that process, and --all \
-            covers everyone's. xq does not judge whether to admit: see xq status (and the MCP tool explain).
+            covers everyone's. xq does not judge whether to admit: see xq status (and the MCP tool explain). It \
+            admits by itself only what a rule written in policyOptions.autoAdmit matches, and the change says so: \
+            "started (admitted (rule: <name>): ...)".
 
             Examples:
               xq wait --admit

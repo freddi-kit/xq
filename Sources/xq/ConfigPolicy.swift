@@ -188,7 +188,9 @@ struct PolicyCommand: AsyncParsableCommand {
             if Policy.byAgent(cfg), job == nil {
                 let t = cfg.agentTimeoutSeconds
                 output("agent (built-in): beyond slots, each job waits until it is admitted (xq admit, or the MCP tool admit)"
+                       + (cfg.autoAdmit.isEmpty ? "" : " or a rule in policyOptions.autoAdmit matches it")
                        + (t > 0 ? String(format: "; after %g s the cores rule decides", t) : ""))
+                if !cfg.autoAdmit.isEmpty { output("auto-admit: " + AutoAdmit.summary(cfg.autoAdmit)) }
                 output("the cores rule alone: " + (builtin.map { "wait: \($0.text)" } ?? "one more fits"))
                 return
             }
@@ -197,6 +199,9 @@ struct PolicyCommand: AsyncParsableCommand {
                 let said = job.map { Scheduler.blocker(for: $0.id, state: state, procs: procs, config: cfg, resources: { machine }) }
                     ?? builtin
                 output("\(Policy.name(cfg)) (built-in): " + (said.map { "wait: \($0.text)" } ?? "one more fits"))
+                if Policy.byAgent(cfg), !cfg.autoAdmit.isEmpty, let job {
+                    output(AutoAdmit.explain(job, state: state, procs: procs, config: cfg, resources: machine).text)
+                }
                 return
             }
             let ctx = Policy.context(job: job, state: state, procs: procs, config: cfg, resources: machine, builtin: builtin)
