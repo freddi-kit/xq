@@ -527,6 +527,15 @@ final class MCPSession {
         #expect(ended.isError && ended.text.hasPrefix("#") && ended.text.contains("is neither waiting nor lent any more"), "\(ended.text)")
 
         #expect(try await mcp.call("sim_give", ["job": n]).text == "returned iPhone 17e (#\(n) F rec)")
+        // Given back again: not an error, it says when and how it ended
+        let again = try await mcp.call("sim_give", ["job": n])
+        #expect(!again.isError && again.text.hasPrefix("#\(n) F rec (iPhone 17e) was already returned at "), "\(again.text)")
+        #expect(again.text.hasSuffix(": given back (MCP); nothing to give back"), "\(again.text)")
+        let already = try #require(again.json["already"] as? [String: Any])
+        #expect(already["id"] as? Int == n && already["how"] as? String == "given" && already["lent"] as? Bool == true)
+        #expect(already["reason"] as? String == "given back (MCP)" && already["at"] is String)
+        let retake = try await mcp.call("sim_take", ["job": n, "wait": 0])
+        #expect(retake.isError && retake.text.contains("was already returned") && retake.text.hasSuffix("call sim_take without job to borrow it again"), "\(retake.text)")
     }
 
     /// A turn that leaves the queue while take waits for it (someone cancelled it) ends the wait with an error. In a

@@ -131,21 +131,26 @@ public enum Scheduler {
         let deadWaits = s.simWaits.filter { gone($0.waiter, $0.since) }
         for w in deadWaits {
             Log.tidy.notice("dropped #\(w.id, privacy: .public) \(w.label, privacy: .public), waiting for \(w.name, privacy: .public): waiter pid \(w.waiter, privacy: .public) is gone")
+            s.noteReturned(ReturnedLoan(.waiterExited, w, at: now))
         }
         s.simWaits.removeAll { w in deadWaits.contains { $0.id == w.id } }
         let ids = Set(s.jobs.map(\.id))
-        var stale: [(Lease, String)] = []
+        var stale: [(Lease, String, ReturnedLoan)] = []
         s.leases.removeAll { l in
-            let why: String? = if let o = l.ownerPid, gone(o, l.since) { "owner pid \(o) is gone" }
-                else if let j = l.jobId { ids.contains(j) ? nil : "job #\(j) is gone" }
-                else if let u = l.until, u < now { "it expired at \(u.formatted(.iso8601))" }
-                else { nil }
-            if let why { stale.append((l, why)) }
+            let why: (String, ReturnedLoan)? = if let o = l.ownerPid, gone(o, l.since) {
+                    ("owner pid \(o) is gone", ReturnedLoan(.ownerExited, l, at: now))
+                } else if let j = l.jobId {
+                    ids.contains(j) ? nil : ("job #\(j) is gone", ReturnedLoan(.jobEnded, l, at: now))
+                } else if let u = l.until, u < now {
+                    ("it expired at \(u.formatted(.iso8601))", ReturnedLoan(.ranOut, l, at: u))
+                } else { nil }
+            if let why { stale.append((l, why.0, why.1)) }
             return why != nil
         }
-        for (l, why) in stale {
+        for (l, why, returned) in stale {
             let what = "\(l.name) (\(l.udid)) lent to \(l.holder)"
             Log.tidy.notice("removed the lease of \(what, privacy: .public): \(why, privacy: .public)")
+            if l.id != nil { s.noteReturned(returned) }
         }
         return dead + expired
     }

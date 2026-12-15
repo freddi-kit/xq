@@ -166,6 +166,53 @@ import Testing
         #expect(cli.state().leases.map(\.label) == ["MyApp"])
     }
 
+    /// A loan that has already ended, given back again: exit 0, and when and how it ended. A script that borrows without
+    /// --owner is told so; with --owner $$ the loan ends with the script, and giving it back says that
+    @Test func giveSaysWhatBecameOfALoanAndScriptsHearOfOwner() async throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let take = try await cli.run(["sim", "take", "AAAA2222", "--no-boot", "--no-wait", "-l", "shots"])
+        #expect(take.status == 0, "\(take.err)")
+        #expect(!take.err.contains("noOwner"), "not run by a script")
+        let id = try #require(CLI.loanNumber(take.err))
+        #expect(try await cli.run(["sim", "give", "\(id)"]).status == 0)
+        let again = try await cli.run(["sim", "give", "\(id)"])
+        #expect(again.status == 0, "\(again.err)")
+        #expect(again.err.contains("#\(id) shots (iPhone 17e) was already returned at "), "\(again.err)")
+        #expect(again.err.contains(": given back (xq sim give); nothing to give back"), "\(again.err)")
+        let never = try await cli.run(["sim", "give", "#999"])
+        #expect(never.status == 1)
+        #expect(never.err.contains("#999 is not borrowed or waited for (see xq sim list)"))
+
+        // A shell given its commands with -c (as an agent's command tool) hears nothing
+        let agent = try await cli.shell(#""$XQ" sim take AAAA2222 --no-boot --no-wait -l agent"#)
+        #expect(agent.status == 0 && !agent.err.contains("noOwner"), "\(agent.err)")
+        #expect(try await cli.run(["sim", "give", "AAAA2222", "--force"]).status == 0)
+
+        // A script file without --owner is told; the loan stays after it exits
+        let plain = cli.home.appendingPathComponent("shots.sh")
+        try Data(CLI.ownShell(#""$XQ" sim take AAAA2222 --no-boot --no-wait -l "MyApp shots""#).utf8).write(to: plain)
+        let p = try await cli.launch("/bin/sh", [plain.path])
+        #expect(await p.finish() == 0, "\(p.err)")
+        #expect(p.err.contains("MyApp shots: note noOwner: borrowed without --owner from the script shots.sh, so the loan stays if the script stops"), "\(p.err)")
+        #expect(p.err.contains("xq sim take --owner $$"), "\(p.err)")
+        #expect(cli.state().leases.map(\.label) == ["MyApp shots"])
+        #expect(try await cli.run(["sim", "give", "AAAA2222", "--force"]).status == 0)
+
+        // With --owner $$: no note, and once the script has exited, giving it back says its owner exited
+        let owned = cli.home.appendingPathComponent("owned.sh")
+        try Data(CLI.ownShell(#""$XQ" sim take AAAA2222 --no-boot --no-wait -l "MyApp owned" --owner $$"#).utf8).write(to: owned)
+        let o = try await cli.launch("/bin/sh", [owned.path])
+        #expect(await o.finish() == 0, "\(o.err)")
+        #expect(!o.err.contains("noOwner"), "\(o.err)")
+        let n = try #require(CLI.loanNumber(o.err))
+        let gone = try await cli.run(["sim", "give", "\(n)"])
+        #expect(gone.status == 0, "\(gone.err)")
+        #expect(gone.err.contains("#\(n) MyApp owned (iPhone 17e) was already returned at "), "\(gone.err)")
+        #expect(gone.err.contains(": its owner (pid "), "\(gone.err)")
+        #expect(cli.state().leases.isEmpty)
+    }
+
     @Test func giveRefusesWhatIsNotYours() async throws {
         let cli = try CLI()
         defer { cli.remove() }

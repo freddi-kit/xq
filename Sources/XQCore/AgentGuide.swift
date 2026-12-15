@@ -62,7 +62,11 @@ public enum AgentGuide {
         with `job: <number>` to keep waiting, and sim_give with `job: <number>` when done (or to stop waiting). The \
         simulator is yours until then, until your agent exits, or after its minutes. From a shell: \
         `xq sim take "<name>" --label "<what>"` waits in the same line (`--no-wait` fails instead) and prints the \
-        UDID and its number; `xq sim give <number>` returns it. Only the one who borrowed a simulator gives it back. \
+        UDID and its number; `xq sim give <number>` returns it. In a script that borrows, add `--owner $$`, so the \
+        loan is returned when the script exits, also when it is stopped; without it the loan stays until it is given \
+        back or its minutes end. (A loan does not follow the shell of a one-off command: that shell ends at once.) \
+        Giving back a number whose loan has already ended is not an error: xq says when and how it ended (given \
+        back, its owner exited, ran out). Only the one who borrowed a simulator gives it back. \
         Never use a simulator that xq says is lent to someone else. Booting a shut-down simulator takes room, so \
         beyond the slots the policy decides it as for one more job: under the agent policy, sim_take then answers \
         that booting it waits for an agent to admit it, and you may admit your own wait (admit with its number; \

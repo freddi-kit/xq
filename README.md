@@ -130,6 +130,7 @@ xq run --sim "iPhone 17e" --label "MyApp UI tests" -- scripts/uitest.sh "iPhone 
 
 xq sim take "iPhone 17e"   # borrow a simulator by hand: prints its UDID (and its number, say #13, on stderr)
 xq sim give 13             # return it by that number, or by its name
+xq sim take "iPhone 17e" --owner $$   # in a script: returned when the script exits, even if it is stopped
 
 xq status     # what is running, waiting and borrowed (same as the menu bar)
 xq wait       # block until everything is done
@@ -160,8 +161,8 @@ and says why (see
 | `xq hold N --reason R` | Keep a waiting job waiting, with a reason, until `xq admit` or `xq release` |
 | `xq release N` | Clear an admit or a hold |
 | `xq sim list [--json]` | All simulators and who has them |
-| `xq sim take <simulator> [--label L] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Borrow a simulator by hand (recording, manual testing). Waits in the simulator's own line (`--no-wait` fails instead), then prints the UDID, and its number on stderr |
-| `xq sim give <number or simulator> [--force]` | Return one you borrowed, or withdraw your wait for one, by the number `xq sim take` printed or by the simulator (`--force` for one a job or someone else holds or waits for) |
+| `xq sim take <simulator> [--label L] [--minutes M] [--owner PID] [--no-boot] [--no-wait]` | Borrow a simulator by hand (recording, manual testing). Waits in the simulator's own line (`--no-wait` fails instead), then prints the UDID, and its number on stderr. In a script, pass `--owner $$` so the loan is returned when the script exits |
+| `xq sim give <number or simulator> [--force]` | Return one you borrowed, or withdraw your wait for one, by the number `xq sim take` printed or by the simulator (`--force` for one a job or someone else holds or waits for). A number whose loan already ended says when and how, and exits 0 |
 | `xq sim idle` / `xq sim tidy [--yes]` | Shut down unused simulators now |
 | `xq history [N] [--json]` | Finished jobs, how long they took, their CPU and memory, and the policy that let them in |
 | `xq xcode` | Which Xcode xq would use and why |
@@ -248,8 +249,9 @@ and one after the other if it does not.
 
 If the script also boots or reshapes a simulator outside `xq run`, borrow it first. `xq sim take` waits in the
 simulator's own line until it is yours (`--no-wait` fails at once instead), and with `--owner $$` the lease ends
-when the script exits, even if it is killed. A job started from the script then uses that simulator as it is,
-without borrowing it again:
+when the script exits, even if it is killed. Without `--owner`, a script that is stopped leaves the loan behind
+until someone gives it back or its minutes end, and `xq sim take` says so (`note noOwner`). A job started from the
+script then uses that simulator as it is, without borrowing it again:
 
 ```zsh
 udid=$("$XQ" sim take "iPhone 17e" --owner $$ --label "MyApp UI tests")

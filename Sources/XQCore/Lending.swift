@@ -129,13 +129,16 @@ public enum Lending {
     /// meant to free the simulator). It is remembered as withdrawn, so that its waiter does not get in line again
     /// (wasWithdrawn). Returns the wait (or the loan as it waited), nil if it was neither. by: who did it, for the log
     @discardableResult
-    public static func cancel(_ id: Int, by: String) throws -> SimWait? {
+    public static func cancel(_ id: Int, by: String, now: Date = Date()) throws -> SimWait? {
         let w = try Store.update { s -> SimWait? in
             var found = s.simWaits.first { $0.id == id }
-            if found == nil, let l = s.leases.first(where: { $0.id == id }) {
+            if let w = found {
+                s.noteReturned(ReturnedLoan(.withdrawn, w, by: by, at: now))
+            } else if let l = s.leases.first(where: { $0.id == id }) {
                 found = SimWait(id: id, udid: l.udid, name: l.name, label: l.label, waiter: 0, owner: l.ownerPid,
                                 minutes: 0, since: l.since, agent: l.agent)
                 s.leases.removeAll { $0.id == id }
+                s.noteReturned(ReturnedLoan(.given, l, by: by, at: now))
             }
             guard let w = found else { return nil }
             s.simWaits.removeAll { $0.id == id }

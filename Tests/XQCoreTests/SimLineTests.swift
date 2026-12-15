@@ -216,7 +216,10 @@ import Testing
             #expect(Store.readState().simWaits.isEmpty)
             // With no wait of its own left, someone else's simulator is not returned
             #expect(await XQMCP.call("sim_give", ["simulator": .string(real.udid)]).isError == true)
-            #expect(await XQMCP.call("sim_give", ["job": .int(id)]).isError == true)
+            // Its own wait, already withdrawn: not an error, it says so
+            let gone = await XQMCP.call("sim_give", ["job": .int(id)])
+            #expect(gone.isError != true && text(gone).contains("was already withdrawn at ")
+                    && text(gone).contains("before it was lent: given up (MCP)"), "\(text(gone))")
             #expect(Store.readState().leases.count == 1)
         }
     }
