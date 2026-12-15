@@ -526,7 +526,8 @@ public enum AdmitWaits {
             }
             if answered.contains(id) { continue }
             if was == .waiting, let l = st.leases.first(where: { $0.id == id }) {
-                out.append(Change(kind: "lent", id: id, text: "#\(id) \(l.label): \(l.name) is lent to it"))
+                let how = l.decision.map { " (\($0.text))" } ?? ""
+                out.append(Change(kind: "lent", id: id, text: "#\(id) \(l.label): \(l.name) is lent to it\(how)"))
                 continue
             }
             if let d = st.history.last(where: { $0.id == id }) {
@@ -543,7 +544,7 @@ public enum AdmitWaits {
     static func after(_ id: Int, in p: Picture) -> String {
         let st = p.state
         if let j = st.jobs.first(where: { $0.id == id }) {
-            if j.phase == .running { return "running" }
+            if j.phase == .running { return "running" + (j.decision.map { " (\($0.text))" } ?? "") }
             if let d = j.decision { return d.text }
             if st.waiting.first?.id != id { return "it waits for the queue" }
             return p.headBlocker.map { "it waits: \($0.text)" } ?? "it starts at its next check"
@@ -552,7 +553,7 @@ public enum AdmitWaits {
             if let d = w.decision { return d.text }
             return "it waits for \(w.name)"
         }
-        if let l = st.leases.first(where: { $0.id == id }) { return "\(l.name) is lent to it" }
+        if let l = st.leases.first(where: { $0.id == id }) { return "\(l.name) is lent to it" + (l.decision.map { " (\($0.text))" } ?? "") }
         if let d = st.history.last(where: { $0.id == id }) { return d.started == nil ? "it left the queue" : "it ended" }
         return "it is gone"
     }

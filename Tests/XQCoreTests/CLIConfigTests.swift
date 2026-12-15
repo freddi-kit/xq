@@ -235,6 +235,12 @@ import Testing
         let forever = try await cli.run(["policy", "check"], env: ["XQ_CONFIG": "forever"])
         #expect(forever.out.hasPrefix("agent (built-in): beyond slots, each job waits until it is admitted "
                                       + "(xq admit, or the MCP tool admit)\nthe cores rule alone: "))
+        try write(#"{"watch": ["no-such-process"], "policy": "agent", "policyOptions": {"autoAdmit": [{"label": "MyApp"}, 3]}}"#,
+                  to: configs.appendingPathComponent("rules.json"))
+        let two = try await cli.run(["policy", "check"], env: ["XQ_CONFIG": "rules"])
+        #expect(two.out.hasPrefix("agent (built-in): beyond slots, each job waits until it is admitted (xq admit, or the MCP "
+                                  + "tool admit) or a rule in policyOptions.autoAdmit matches it\nauto-admit: 2 rules in "
+                                  + "policyOptions.autoAdmit (rule 2 never matches: it is not an object of conditions)\n"), "\(two.out)")
 
         // With a job waiting, its blocker
         let first = try await F.Sleeper()
@@ -248,6 +254,23 @@ import Testing
         }
         let waiting = try await cli.run(["policy", "check"])
         #expect(waiting.out.hasPrefix("agent (built-in): wait: waiting for an agent to admit it (xq admit 2, or the MCP tool admit)"))
+        #expect(!waiting.out.contains("auto-admit"), "without rules, nothing about them")
+
+        // Rules in policyOptions.autoAdmit: which one matches #2, or why none does, and what is wrong with a rule
+        try write(#"""
+            {"watch": ["no-such-process"], "policy": "agent", "policyOptions": {"autoAdmit": [
+              {"label": "MyApp"}, {"label": "Widgets", "minAvailableGB": 100000}, {"label": "Widgets", "maxRunnning": 3}]}}
+            """#, to: configs.appendingPathComponent("rules.json"))
+        let rules = try await cli.run(["policy", "check"], env: ["XQ_CONFIG": "rules"])
+        #expect(rules.out.contains("\nauto-admit: no rule matches (MyApp: the label does not start with \"MyApp\"; Widgets: "),
+                "\(rules.out)")
+        #expect(rules.out.contains("; Widgets: unknown key maxRunnning (a rule may have name, label"))
+        #expect(rules.out.hasSuffix("): beyond slots it waits for an admit\n"))
+        try write(#"{"watch": ["no-such-process"], "policy": "agent", "policyOptions": {"autoAdmit": [{"label": "Widgets", "maxRunning": 2}]}}"#,
+                  to: configs.appendingPathComponent("rules.json"))
+        let matches = try await cli.run(["policy", "check"], env: ["XQ_CONFIG": "rules"])
+        #expect(matches.out == "agent (built-in): one more fits\nauto-admit: rule Widgets matches (1 running): it is admitted "
+                + "beyond slots once nothing else stops it\n", "\(matches.out)")
 
         // Another built-in policy, named for the check only: the blocker of the job that waits
         let sims = try await cli.run(["policy", "check", "sims"], env: ["XQ_CONFIG": "one"])

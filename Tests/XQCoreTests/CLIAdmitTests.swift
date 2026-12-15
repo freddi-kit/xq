@@ -118,6 +118,32 @@ import Testing
         #expect(status.out.hasPrefix("Waiting for an admit: #2 iPhone 17e boot for Sketchbook shots ("))
     }
 
+    /// A rule in policyOptions.autoAdmit lets a job in beyond slots: xq run says so, and the history names the rule.
+    /// A job no rule matches still waits for an admit
+    @Test func aRuleAdmitsWhatItMatches() async throws {
+        let cli = try CLI(config: #"""
+            {"watch": ["no-such-process"], "policy": "agent", "slots": 1, "rampSeconds": 0,
+             "policyOptions": {"autoAdmit": [{"name": "UI tests", "label": "MyApp UI", "maxRunning": 2}]}}
+            """#)
+        defer { cli.remove() }
+        let first = try await job(cli, "Widgets")
+        defer { first.stop() }
+        try await F.until(cli, 1, is: .running)
+        let other = try await job(cli, "Sketchbook")
+        defer { other.stop() }
+        try await F.until(cli, 2, is: .waiting)
+        let waits = try await cli.run(["wait", "--admit", "--timeout", "20"])
+        #expect(waits.out.contains("waits for an admit: #2 Sketchbook ("), "\(waits.out)\(waits.err)")
+        // Behind #2 in the queue, so #2 goes first: it is withdrawn
+        other.stop()
+        try await cli.eventually("#2 has left") { !F.state(cli).jobs.contains { $0.id == 2 } }
+        let r = try await cli.run(["run", "--label", "MyApp UI tests", "--", "true"], cwd: F.folder(cli, "MyApp"))
+        #expect(r.status == 0, "\(r.err)")
+        #expect(r.err.contains("#3 MyApp UI tests: admitted (rule: UI tests): 1 running\n"), "\(r.err)")
+        let history = try await cli.run(["history"])
+        #expect(history.out.contains("policy agent (rule: UI tests)"), "\(history.out)")
+    }
+
     /// An xq run whose shell exited is handed to launchd: whose it is cannot be told, so it is listed apart
     @Test func aJobWhoseShellExitedIsListedApart() async throws {
         let cli = try CLI(config: F.agentConfig)

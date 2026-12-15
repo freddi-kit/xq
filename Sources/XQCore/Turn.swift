@@ -83,14 +83,23 @@ public enum Turn {
                         policy: Policy.Decision?, policyName: String, sims: [Sim], take: Hold?, now: Date = Date()) -> Result {
         guard let job = s.jobs.first(where: { $0.id == id }) else { return .gone }
         if job.phase == .running { return .started(job) }
-        if let b = Scheduler.blocker(for: id, state: s, procs: procs, config: config, resources: { resources },
-                                     policy: policy, now: now) {
+        let (blocker, rule) = Scheduler.admission(for: id, state: s, procs: procs, config: config, resources: { resources },
+                                                  policy: policy, now: now)
+        if let b = blocker {
             Scheduler.note(b, for: id, in: &s, now: now)
             return .waiting(b)
         }
+        // An auto-admit rule let it in: recorded as its admit, so that status, the history and wait_for_admit say so
+        if let rule {
+            s.decide(id, rule.decision(at: now))
+            Log.queue.notice("""
+                admitted #\(id, privacy: .public) \(job.label, privacy: .public) (rule: \(rule.rule.title, privacy: .public)): \
+                \(rule.reason, privacy: .public)
+                """)
+        }
         Scheduler.start(id, in: &s, sims: sims, now: now)
         guard let i = s.jobs.firstIndex(where: { $0.id == id }) else { return .gone }
-        s.jobs[i].policy = policyName + (job.admitted ? " (admitted)" : "")
+        s.jobs[i].policy = policyName + (rule.map { " (rule: \($0.rule.title))" } ?? (job.admitted ? " (admitted)" : ""))
         if let take, job.isTake {
             s.jobs[i].wrapperPid = take.owner
             s.jobs[i].until = now.addingTimeInterval(Double(take.minutes) * 60)

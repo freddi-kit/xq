@@ -28,6 +28,11 @@ import Testing
         #expect(rows["policy"]?.value == #""cores""# && rows["policy"]?.changed == false)
         #expect(rows["squeeze"]?.value == "false" && rows["rampSeconds"]?.value == "90")
         #expect(ConfigKeys.rows(Config()).allSatisfy { !$0.changed })
+        #expect(rows["policyOptions"]?.value == "none" && rows["policyOptions"]?.changed == false)
+        // policyOptions (and the autoAdmit rules in it) is shown as written
+        let raw: [String: Any] = ["policyOptions": ["autoAdmit": [["label": "MyApp", "maxRunning": 3]]]]
+        let options = ConfigKeys.rows(c, raw: raw).first { $0.key.name == "policyOptions" }
+        #expect(options?.value == #"{"autoAdmit": [{"label": "MyApp", "maxRunning": 3}]}"# && options?.changed == true)
     }
 
     @Test func unknownKeysAreListed() {

@@ -5,6 +5,23 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Rules that admit by themselves under the `agent` policy** (#39). `policyOptions.autoAdmit` holds rules written by
+  a person or an agent, such as
+  `{ "label": "MyApp UI test", "minAvailableGB": 10, "maxMemoryPressure": "normal", "maxThermal": "fair", "maxRunning": 4 }`.
+  Where the `agent` policy waits for an admit (beyond `slots`, before `agentTimeoutSeconds`), the first rule that
+  matches admits the job, the turn or the boot of a simulator for a loan. A rule checks only what it names, among
+  values xq already measures: the label (prefix), the project, the kind (`job`, `turn`, `boot`), free memory, memory
+  pressure, thermal state, how many run (as `slots` count them) and how long ago the last one started. xq has no rules
+  of its own and no defaults: without rules nothing changes, and whatever no rule matches waits for an admit as
+  before. A rule that cannot be read (an unknown key, a wrong value) never matches. The admit is recorded as any admit
+  is, `admitted (rule: MyApp UI test): 12.3 GB free, memory pressure normal, thermal normal, 2 running`, in
+  `xq status`, the log and the history (policy `agent (rule: MyApp UI test)`), and `wait_for_admit` and
+  `xq wait --admit` report it in the `started` and `lent` changes. `explain` and `xq policy check` say which rule
+  matches or why none does, and `xq status` counts the rules. Other policies never read them. See
+  [Rules that admit by themselves](docs/policies.md#rules-that-admit-by-themselves-autoadmit).
+- The menu bar's Settings window shows `policyOptions` as written (it always showed `none`).
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed

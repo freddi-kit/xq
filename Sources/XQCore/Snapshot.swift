@@ -283,8 +283,10 @@ public struct Snapshot: Sendable {
         if let label = Policy.label(config) { return "policy: \(label) (it decides beyond slots \(max(1, config.slots)))" }
         if Policy.byAgent(config) {
             let t = config.agentTimeoutSeconds
+            let rules = config.autoAdmit.count
             return "policy: agent (an agent or a person admits each job, and each simulator to boot for a loan, beyond slots \(max(1, config.slots))"
                 + (t > 0 ? String(format: ", or the built-in rule after %g s)", t) : ")")
+                + (rules > 0 ? "; auto-admit rules: \(rules)" : "")
         }
         let c = Planner.capacity(config: config, resources: resources, history: state.history)
         return "limit \(c.slots) (\(c.why))"
@@ -333,6 +335,7 @@ public struct Snapshot: Sendable {
         if let b = headBlocker, case .awaitingAgent = b { return "no room for one more: " + b.text }
         if let head = state.waiting.first, head.admitted { return "#\(head.id) is admitted, so the room check is skipped" }
         return "one more starts when an agent or a person admits it (xq admit, or the MCP tool admit)"
+            + (config.autoAdmit.isEmpty ? "" : ", or when a rule in policyOptions.autoAdmit matches it")
     }
 
     /// Set when the most jobs at once (maxSlots, or the automatic limit) are running: no more start, whatever the

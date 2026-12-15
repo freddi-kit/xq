@@ -258,7 +258,9 @@ struct RunCommand: AsyncParsableCommand {
             """)
 
         let waitStart = Date()
-        _ = await waitForTurn(id: id, label: lab, sims: sims)
+        let turn = await waitForTurn(id: id, label: lab, sims: sims)
+        // Let in by a rule in policyOptions.autoAdmit: said, as an admit by someone shows in its waiting line
+        if let d = turn.decision, d.byRule { say("#\(id) \(lab): \(d.text)") }
 
         // Borrowed simulators that are shut down are booted (the menu bar shuts unused ones down), and so are the loans
         // used as they are (shut down while the job waited: idleShutdownWhileWaiting). The command starts once they are up

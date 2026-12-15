@@ -11,11 +11,12 @@ extension XQMCP {
         no longer does (it started, was admitted or held, left, or its loan began), until, while something of yours \
         waits for one, a running job or turn ends or a simulator is given back, until something of yours that the \
         cursor knew (a job, a turn, a simulator wait) starts, is lent its simulator, ends or leaves the queue \
-        (admitted by anyone, seen waiting or not), or until `wait` seconds pass. If ps or simctl gives no answer \
+        (admitted by anyone or by a rule in policyOptions.autoAdmit, seen waiting or not; the change says which, \
+        as in "admitted (rule: <name>)"), or until `wait` seconds pass. If ps or simctl gives no answer \
         (a very busy Mac), the answer says so with late: true, and still tells what of yours started, ended or left. The answer lists what waits for \
         an admit (number, label, kind, how long), what else of yours waits and why, and what changed, plus a cursor. \
         xq does not judge whether to admit: read explain (job: <number>) and status for the figures, then admit, \
-        hold, or leave it and call wait_for_admit again with the cursor, so the same picture is not answered again. \
+        hold, or leave it (xq admits by itself only what a rule someone wrote in policyOptions.autoAdmit matches) and call wait_for_admit again with the cursor, so the same picture is not answered again. \
         Without a cursor, it answers at once if something already waits. Yours are the jobs, turns, loans and \
         simulator waits started under your agent's process (xq run and xq sim take from your shells, and take and \
         sim_take here); subagents that share the process are not told apart. `all` covers everyone's. A long `wait` \

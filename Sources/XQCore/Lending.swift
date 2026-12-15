@@ -54,11 +54,18 @@ public enum Lending {
     public static func blocker(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
                                resources: () -> Resources = { Resources.current() }, policy: Policy.Decision? = nil,
                                now: Date = Date()) -> Step? {
+        admission(w, state: s, procs: procs, config: config, sims: sims, resources: resources, policy: policy, now: now).step
+    }
+
+    /// blocker, and the auto-admit rule that lets it boot its simulator under the agent policy (nil when none was needed)
+    static func admission(_ w: SimWait, state s: State, procs: ProcTable, config: Config, sims: [Sim],
+                          resources: () -> Resources, policy: Policy.Decision?, now: Date) -> (step: Step?, rule: AutoAdmit.Match?) {
         if let why = Scheduler.simWaitBlocker(w, state: s, procs: procs, config: config, sims: sims, resources: resources) {
-            return .waiting(why)
+            return (.waiting(why), nil)
         }
-        return Scheduler.bootBlocker(w, state: s, procs: procs, config: config, sims: sims, resources: resources,
-                                     policy: policy, now: now).map(Step.room)
+        let (b, rule) = Scheduler.bootAdmission(w, state: s, procs: procs, config: config, sims: sims, resources: resources,
+                                                policy: policy, now: now)
+        return (b.map(Step.room), rule)
     }
 
     /// Lend wait id its simulator if it may have it now. policy: what a script said about booting it
@@ -69,7 +76,9 @@ public enum Lending {
             Scheduler.tidy(&s, procs: procs, now: now)
             if let l = s.leases.first(where: { $0.id == id }) { return (.lent(l), false) }
             guard let w = s.simWaits.first(where: { $0.id == id }) else { return (.gone, false) }
-            if let b = blocker(w, state: s, procs: procs, config: config, sims: sims, resources: resources, policy: policy, now: now) {
+            let (blocker, rule) = admission(w, state: s, procs: procs, config: config, sims: sims, resources: resources,
+                                            policy: policy, now: now)
+            if let b = blocker {
                 // The first time it waits for an agent, remember when, so that agentTimeoutSeconds counts from then
                 if case .room(.awaitingAgent) = b, let i = s.simWaits.firstIndex(where: { $0.id == id }),
                    s.simWaits[i].agentWaitSince == nil {
@@ -77,9 +86,11 @@ public enum Lending {
                 }
                 return (b, false)
             }
-            let l = Lease(udid: w.udid, name: w.name, label: w.label, until: now.addingTimeInterval(Double(w.minutes) * 60),
+            var l = Lease(udid: w.udid, name: w.name, label: w.label, until: now.addingTimeInterval(Double(w.minutes) * 60),
                           since: now, ownerPid: w.owner, id: w.id, agent: w.agent, taker: w.taker,
                           boot: Scheduler.boots(w, sims: sims))
+            // The admit that let it boot, by someone or by an auto-admit rule
+            if l.boot { l.decision = w.decision ?? rule?.decision(at: now) }
             s.simWaits.removeAll { $0.id == id }
             s.leases.append(l)
             return (.lent(l), true)
@@ -89,7 +100,8 @@ public enum Lending {
                 lent \(l.name, privacy: .public) (\(l.udid, privacy: .public)) to #\(id, privacy: .public) \
                 \(l.label, privacy: .public) for \(Int(((l.until ?? now).timeIntervalSince(now) / 60).rounded()), privacy: .public) min\
                 \(l.ownerPid.map { ", owner pid \($0)" } ?? "", privacy: .public)\
-                \(l.boot ? ", to boot it with policy \(Policy.name(config))" : "", privacy: .public)
+                \(l.boot ? ", to boot it with policy \(Policy.name(config))" : "", privacy: .public)\
+                \(l.decision.map { " (\($0.text))" } ?? "", privacy: .public)
                 """)
         }
         return step
