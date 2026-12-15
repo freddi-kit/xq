@@ -177,7 +177,12 @@ it), by UDID, or by the first characters of a UDID (at least 4, naming only one 
 `xq status` shows. `xq run --sim`, `xq take --sim` and the MCP tool `take` also accept `all`: every simulator but
 those in `neverUse`, none booted. Jobs, turns and simulator waits share one counter of numbers. A command that needs a job and is
 given another number says what that number is, for example
-`#13 is shots, waiting for the simulator iPhone 17e, not a job (withdraw it with xq sim give 13 or sim_give)`.
+`#13 is shots, waiting for the simulator iPhone 17e, not a job (withdraw it with xq sim give 13 or sim_give)`. The
+other way round, `xq sim give 14` (or `sim_give`, `sim_take`) with a job's number says
+`#14 MyApp tests is a job, not a simulator loan: its simulators are returned when it ends (to stop it: xq cancel 14, or the MCP tool cancel)`,
+and nothing is done to it. Where a number is first shown, xq says which command takes it: `xq run` ends its first
+waiting line and its `starting` line with `(stop with: xq cancel 14)`, `xq sim take` its first waiting line with
+`(withdraw with: xq sim give 13)`, and `xq status` and `xq sim list` add `give back with xq sim give 13` to a loan.
 
 ### Simulators for a job
 

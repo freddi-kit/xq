@@ -276,7 +276,7 @@ struct CancelCommand: AsyncParsableCommand {
         discussion: """
             A job's xq run gets SIGTERM and passes it to the command. A turn (xq take, the MCP tool take) runs no \
             command: it is taken back, and nothing is signalled. A simulator's wait or loan is given back with xq \
-            sim give instead.
+            sim give instead: given its number, this says so and does nothing.
             """)
 
     @Argument(help: "Job number (see xq status).")

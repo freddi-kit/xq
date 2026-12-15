@@ -41,7 +41,7 @@ extension XQMCP {
         so the next job can start. Give the job number that take returned: several agents may share this server, \
         so give never guesses which turn is yours. Only turns taken through this agent's process can be given back.
         """,
-        inputSchema: schema(["job": ["type": "integer", "description": "The job number of the turn (from take)."]],
+        inputSchema: schema(["job": ["type": "integer", "description": "The job number of the turn (from take). A simulator's number (sim_take) is refused with what it is: use sim_give."]],
                             required: ["job"]),
         annotations: steering)
 
@@ -108,7 +108,12 @@ extension XQMCP {
         if let id = try a.optionalJob() {
             // Another agent's turn, or a job that is not a turn, is never handed out
             guard let found = mine.first(where: { $0.id == id }) else {
-                let exists = Store.readState().jobs.contains { $0.id == id }
+                let st = Store.readState()
+                // A simulator's wait or loan (they share one counter): say so, and which tool takes it
+                if st.simWaits.contains(where: { $0.id == id }) || st.leases.contains(where: { $0.id == id }) {
+                    throw ToolError(Control.missing(id, in: st))
+                }
+                let exists = st.jobs.contains { $0.id == id }
                 throw ToolError(exists ? "#\(id) is not a turn taken through this agent's process (see status); call take without job to queue one"
                                        : "#\(id) is no longer in the queue (given back, timed out or cancelled); call take without job to queue a new turn")
             }
@@ -229,7 +234,15 @@ extension XQMCP {
         }
         let mine = Turn.takes(owner: Turn.agentOwner, waiter: getpid(), in: Store.readState()).filter(\.agentTake).map(\.id)
         // Someone else's turn is theirs to give back (cancel takes it back, with care)
-        guard mine.contains(id) else { throw ToolError("#\(id) is not a turn taken through this agent's process (see status)") }
+        guard mine.contains(id) else {
+            let st = Store.readState()
+            // A simulator's wait or loan, a job that has ended or no number at all: say what it is
+            guard let j = st.jobs.first(where: { $0.id == id }) else { throw ToolError(Control.missing(id, in: st)) }
+            if !j.isTake {
+                throw ToolError("#\(id) \(j.label) is a job that runs a command, not a turn: it ends with its command (to stop it: cancel with job: \(id))")
+            }
+            throw ToolError("#\(id) is not a turn taken through this agent's process (see status)")
+        }
         let job = try Turn.give(id, by: by)
         await PendingTakes.shared.remove(id)
         return Answer(text: "gave back #\(job.id) \(job.label)" + (job.sims.isEmpty ? "" : " and its simulators"),

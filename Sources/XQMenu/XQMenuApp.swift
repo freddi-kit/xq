@@ -701,9 +701,10 @@ struct MenuContent: View {
         }
     }
 
-    /// The status part of Format.simLine (without the name and UDID, and without who waits: listed below it)
+    /// The status part of Format.simLine (without the name and UDID, without who waits: listed below it, and without
+    /// how to give a loan back: the row has a button for that)
     private func simStatus(_ s: Sim, snap: Snapshot) -> String {
-        var line = Format.simLine(s, in: snap)
+        var line = Format.simLine(s, in: snap, giveHint: false)
         if let r = line.range(of: "  ") { line = String(line[r.upperBound...]) }
         if let r = line.range(of: ", waiting: ") { line = String(line[..<r.lowerBound]) }
         return line

@@ -459,12 +459,15 @@ public enum Format {
         return out
     }
 
-    public static func simLine(_ sim: Sim, in snap: Snapshot) -> String {
+    /// One simulator and who has it. giveHint: say how to give back a loan that has a number and no job, since jobs
+    /// share the numbers (the menu leaves it out: it has a button for that)
+    public static func simLine(_ sim: Sim, in snap: Snapshot, giveHint: Bool = true) -> String {
         var tags: [String] = [sim.booted ? "booted" : "shut down"]
         if snap.config.neverLends(sim.udid) { tags.append("never lent") }
         if snap.config.keepBooted.contains(sim.udid) { tags.append("kept booted") }
         if let l = snap.lease(sim.udid) {
             tags.append("lent to \(l.holder)" + (l.until.map { " (ends in \(duration(max(0, Int($0.timeIntervalSinceNow)))))" } ?? ""))
+            if giveHint, l.jobId == nil, let id = l.id { tags.append("give back with xq sim give \(id)") }
             // A loan that a job uses is part of that job
             let users = snap.users(of: l)
             if !users.isEmpty { tags.append("used by " + users.map(user).joined(separator: ", ")) }
