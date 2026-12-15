@@ -153,7 +153,8 @@ runs, the measurements are blended with a guess from the machine size (half the 
 | `discountOwnJobs` | `false` | With `cpuScope: machine`, subtract the cores used by xq's own jobs |
 
 The one-minute load average is not used for decisions. Idle processes inside booted simulators inflate it. It can
-read 200 on a Mac whose CPU is half idle.
+read 200 on a Mac whose CPU is half idle. So the text of `xq status` and `explain` leaves it out and shows the CPU as
+measured; it stays in the JSON and in a policy script's `ctx.machine` as `load1`.
 
 The built-in policies decide by the CPU sample taken at that moment (0.5 s). Next to it, `xq status`, the MCP tool
 `explain` and a policy script's `ctx.machine` show the last minute of samples, which no setting changes (see
@@ -163,7 +164,7 @@ The built-in policies decide by the CPU sample taken at that moment (0.5 s). Nex
 |---|---|
 | Average over 1 min | Cores in use on average over the samples of the last 60 s, each weighted by how long it measured (`busyCoresAvg`) |
 | Peak over 1 min | Cores in use in the busiest of those samples (`busyCoresPeak`) |
-| Near full | The samples reach back at least 40 s, and their average is at least 90 % of the cores (`cpuNearFull`). `xq status` and `explain` then say `warning: CPU near full for the last minute`, with the load average as context |
+| Near full | The samples reach back at least 40 s, and their average is at least 90 % of the cores (`cpuNearFull`). `xq status` and `explain` then say `warning: CPU near full for the last minute` |
 | E-cores full | The same for the efficiency cores of Apple silicon (`efficiencyFull`). On an Intel Mac, which has one kind of core, there is no such value |
 
 ### Simulators

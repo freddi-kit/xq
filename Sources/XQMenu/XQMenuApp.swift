@@ -797,7 +797,8 @@ struct MachinePanel: View {
                 if let busy = r.busyCores {
                     Meter(title: "CPU", value: String(format: "%.1f / %d", busy, r.cores), fraction: busy / Double(r.cores), tint: Tint.cpu)
                 } else {
-                    Meter(title: "Load", value: String(format: "%.1f / %d", r.load1, r.cores), fraction: r.load1 / Double(r.cores), tint: Tint.cpu)
+                    // Not measured: the load average is no stand-in (idle simulators inflate it)
+                    Meter(title: "CPU", value: "unknown", fraction: 0, tint: Tint.cpu)
                 }
                 Meter(title: "Builds + sims", value: String(format: "%.1f cores", snap.buildCores),
                       fraction: snap.buildCores / Double(max(1, r.cores)), tint: Tint.builds)

@@ -264,7 +264,8 @@ typealias StatusProbes = XQCore.Probes
             #expect(snap.simsAsOf.map { abs($0.timeIntervalSince(keptAt)) < 0.01 } == true)
             #expect(!snap.idle)
             #expect(snap.resources.busyCores == nil)
-            #expect(snap.machineText.hasPrefix("CPU unknown (took too long), load "))
+            #expect(snap.machineText == snap.resources.text(cpu: "CPU unknown (took too long)"), "\(snap.machineText)")
+            #expect(snap.machineText.contains(" GB free, memory pressure ") && !snap.machineText.contains("load"), "no number in its place")
             #expect(snap.roomText == "room for one more: unknown (ps took too long)")
             #expect(!snap.room.fits)
             let report = Format.report(snap)
@@ -342,7 +343,7 @@ typealias StatusProbes = XQCore.Probes
             p.policy = { _, _ in Issue.record("the policy was asked"); return .builtin }
             let bare = await StatusProbes.$current.withValue(p) { await Snapshot.take(fast: true) }
             #expect(bare.late.isEmpty && bare.skipped == [.cpu, .simulators, .policy])
-            #expect(bare.resources.busyCores == nil && !bare.machineText.contains("CPU"))
+            #expect(bare.resources.busyCores == nil && bare.machineText.hasPrefix("CPU not sampled (fast), "), "\(bare.machineText)")
             #expect(Format.report(bare).contains("\nSimulators: not listed"))
 
             let keptAt = Date().addingTimeInterval(-90)
@@ -487,7 +488,7 @@ typealias StatusProbes = XQCore.Probes
 
         let fast = try await cli.run(["status", "--fast"])
         #expect(fast.status == 0)
-        #expect(fast.out.hasPrefix("Machine: load "), "\(fast.out)")
+        #expect(fast.out.hasPrefix("Machine: CPU not sampled (fast), "), "\(fast.out)")
         #expect(fast.out.contains("\nSimulators (as of "), "\(fast.out)")
     }
 }

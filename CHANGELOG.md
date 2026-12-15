@@ -5,6 +5,15 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **The status text no longer shows the load average.** `xq status`, the MCP tools `status` and `explain`, and the
+  `warning: CPU near full for the last minute` note showed `load 647.0/10 cores (64.70)`. Idle processes inside booted
+  simulators inflate that number, xq does not decide by it, and it misled the agents reading it. The machine line now
+  starts with the CPU xq measures (`CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, …)`), and says so when
+  the CPU was not sampled (`CPU unknown (took too long)`, `CPU not sampled (fast)`, `CPU not measured`) instead of
+  giving a number. `load1` stays in `xq status --json` and in a policy script's `ctx.machine`. The menu bar app shows
+  `CPU unknown` where it showed the load average when the CPU was not measured.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed

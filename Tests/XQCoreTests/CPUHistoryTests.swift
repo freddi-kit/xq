@@ -78,9 +78,10 @@ import Testing
         #expect(m.covers && r.cpuNearFull && r.efficiencyFull)
         #expect(r.cpuText?.hasPrefix(String(format: "CPU 6.6/10 cores in use now, %.1f avg over 1 min (peak 9.5, 31 samples over 1 min)", m.avg)) == true,
                 "\(r.cpuText ?? "")")
-        #expect(r.text.hasPrefix("CPU 6.6/10 cores in use now, ") && r.text.contains(", load 600.0/10 cores (60.00), "))
+        #expect(r.text == (r.cpuText ?? "") + ", 30.0/64 GB free, memory pressure normal, thermal normal", "\(r.text)")
+        #expect(!r.text.contains("load") && !r.text.contains("600"), "the load average is left out of the text")
         #expect(r.cpuNotes == [
-            String(format: "warning: CPU near full for the last minute: %.1f/10 cores in use on average (load average 600.0, for context only: xq does not decide by it)", m.avg),
+            String(format: "warning: CPU near full for the last minute: %.1f/10 cores in use on average", m.avg),
             String(format: "E-cores full for the last minute: 2.0/2 efficiency cores in use on average (the other cores: %.1f/8)", m.avg - 2),
         ])
         for note in r.cpuNotes { #expect(!note.lowercased().contains("admit"), "a fact, not advice") }
@@ -102,7 +103,8 @@ import Testing
 
         // Not sampled: nothing to say
         let bare = Self.machine(busy: nil)
-        #expect(bare.cpuText == nil && !bare.cpuNearFull && bare.cpuNotes.isEmpty && !bare.text.contains("CPU"))
+        #expect(bare.cpuText == nil && !bare.cpuNearFull && bare.cpuNotes.isEmpty)
+        #expect(bare.text == "CPU not measured, 30.0/64 GB free, memory pressure normal, thermal normal", "no number in its place")
     }
 
     // MARK: - The file
@@ -280,7 +282,7 @@ import Testing
             #expect(snap.resources.cpuNearFull && snap.resources.efficiencyFull)
             let report = Format.report(snap)
             let lines = report.split(separator: "\n").map(String.init)
-            #expect(lines[0].hasPrefix("Machine: CPU 6.6/10 cores in use now, "), "\(report)")
+            #expect(lines[0].hasPrefix("Machine: CPU 6.6/10 cores in use now, ") && !lines[0].contains("load"), "\(report)")
             #expect(lines[1].hasPrefix("  warning: CPU near full for the last minute: "), "\(report)")
             #expect(lines[2].hasPrefix("  E-cores full for the last minute: 2.0/2"), "\(report)")
             #expect(CPUHistory.read().contains { $0.busy == 6.6 }, "the status's own sample is kept")
@@ -297,6 +299,7 @@ import Testing
             // xq status --json: the same keys in machine (StatusReport), and the same lines in notes
             let json = StatusReport(snap).machine
             #expect(json.notes == [String](lines[1...2]).map { String($0.dropFirst(2)) })
+            #expect(json.load1 == 600 && !json.text.contains("load"), "load1 stays in the JSON, out of the text")
             #expect(json.busyCoresPeak == 9.5 && json.cpuSamples > 20 && json.cpuSeconds > 30 && json.busyEfficiencyAvg == 2)
             let decoded = try StatusReport.decoder.decode(StatusReport.self, from: Data(try StatusReport.text(StatusReport(snap)).utf8))
             #expect(decoded.machine == json)
@@ -317,7 +320,7 @@ import Testing
         c.policy = "agent"
         let ctx = Policy.context(job: nil, state: State(), procs: ProcTable([]), config: c, resources: r, builtin: nil)
         let machine = try #require(ctx["machine"] as? [String: Any])
-        #expect(machine["busyCores"] as? Double == 6.6)
+        #expect(machine["busyCores"] as? Double == 6.6 && machine["load1"] as? Double == 600, "load1 stays in ctx")
         #expect(machine["busyCoresAvg"] as? Double == r.minute?.avg && machine["busyCoresPeak"] as? Double == 9.5)
         #expect(machine["cpuSamples"] as? Int == 31 && machine["cpuNearFull"] as? Bool == true)
         #expect(machine["efficiencyCores"] as? Int == 2 && machine["busyEfficiencyAvg"] as? Double == 2 && machine["efficiencyFull"] as? Bool == true)
@@ -328,7 +331,7 @@ import Testing
         #expect(bare["busyEfficiencyCores"] is NSNull && bare["busyEfficiencyAvg"] is NSNull)
 
         let answer = try await XQMCP.explain(job: nil, state: State(), procs: ProcTable([]), config: c, resources: r)
-        #expect(answer.text.contains("\nmachine: CPU 6.6/10 cores in use now, "))
+        #expect(answer.text.contains("\nmachine: \(r.text)\n") && !r.text.contains("load"))
         #expect(answer.text.contains("\nwarning: CPU near full for the last minute: "))
         #expect(answer.text.contains("\nE-cores full for the last minute: "))
         #expect((answer.json["machine"] as? [String: Any])?["notes"] as? [String] == r.cpuNotes)

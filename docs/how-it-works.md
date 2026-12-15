@@ -193,15 +193,19 @@ Mac one sample swings a lot: `6.6/10` one moment, `10/10` the next. So `xq statu
 next to it:
 
 ```
-Machine: CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min), load 470.1/10 cores (47.01), …
-  warning: CPU near full for the last minute: 9.4/10 cores in use on average (load average 470.1, for context only: xq does not decide by it)
+Machine: CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 9.9, 31 samples over 1 min), 7.0/64 GB free, …
+  warning: CPU near full for the last minute: 9.4/10 cores in use on average
   E-cores full for the last minute: 2.0/2 efficiency cores in use on average (the other cores: 7.4/8)
 ```
 
 - **The average** weighs each sample by how long it measured; **the peak** is the busiest sample.
 - **The warning** comes when the samples reach back at least 40 s and their average is at least 90 % of the cores.
-  It says what was measured, nothing more. The load average comes with it as context only: xq leaves it out of its
-  decisions (see [Built-in policies](configuration.md#built-in-policies)).
+  It says what was measured, nothing more.
+- **The load average** is not shown: idle processes inside booted simulators inflate it (it can read in the hundreds
+  on a Mac whose CPU is half idle), and xq leaves it out of its decisions (see
+  [Built-in policies](configuration.md#built-in-policies)). It stays in `xq status --json` and `ctx.machine` as
+  `load1`. When the CPU was not sampled, the line says so instead of giving a number: `CPU unknown (took too long)`,
+  `CPU not sampled (fast)` (`xq status --fast`), or `CPU not measured`.
 - **E-cores full**: Apple silicon has performance and efficiency cores. While simulators boot and run, the background
   work inside them (their daemons run at background priority) can keep the efficiency cores at 100 % while the
   performance cores are partly idle. A figure for the whole Mac hides that, so it is shown apart when the efficiency
@@ -852,7 +856,7 @@ the menu bar app answer within a few seconds whatever happens (about 7 at worst)
 
 | Gave no answer in time | Limit | What the status shows |
 |---|---|---|
-| The CPU sample | 2 s | `Machine: CPU unknown (took too long), load …` |
+| The CPU sample | 2 s | `Machine: CPU unknown (took too long), 7.0/64 GB free, …` |
 | `ps` | 3 s | `room for one more: unknown (ps took too long)` and `Running outside xq: unknown (ps took too long)`. Nothing is tidied, since nothing is known to be dead |
 | `simctl` | 4 s | The last list xq kept, with its age: `Simulators (as of 42 sec ago, simctl took too long):` |
 | The policy script | 2 s | The built-in rule, with `policy failed: no answer within 2 s`. The script cannot be stopped; it is not asked again until it ends |

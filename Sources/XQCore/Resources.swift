@@ -151,9 +151,6 @@ public struct Resources: Equatable, Sendable {
         }
     }
 
-    /// Load per core
-    public var loadPerCore: Double { load1 / Double(max(1, cores)) }
-
     public static func current() -> Resources {
         var loads = [Double](repeating: 0, count: 3)
         getloadavg(&loads, 3)
@@ -199,10 +196,14 @@ public struct Resources: Equatable, Sendable {
         }
     }
 
-    public var text: String {
-        (cpuText.map { $0 + ", " } ?? "")
-            + String(format: "load %.1f/%d cores (%.2f), %.1f/%.0f GB free, memory pressure %@, thermal %@", load1, cores, loadPerCore,
-                     availableGB, totalGB, Self.pressureWord(memoryPressure), Self.thermalWord(thermal))
+    /// The machine line: the CPU as measured, then memory and heat. The load average is left out: idle processes in
+    /// booted simulators inflate it, and xq does not decide by it (it stays in the JSON and the policy ctx as load1)
+    public var text: String { text(cpu: cpuText ?? "CPU not measured") }
+
+    /// The machine line with cpu in place of the measured CPU (such as "CPU unknown (took too long)")
+    public func text(cpu: String) -> String {
+        cpu + String(format: ", %.1f/%.0f GB free, memory pressure %@, thermal %@", availableGB, totalGB,
+                     Self.pressureWord(memoryPressure), Self.thermalWord(thermal))
     }
 
     /// "CPU 6.6/10 cores in use now, 9.4 avg over 1 min (peak 10.0, 14 samples over 58 sec)"; nil when not sampled
@@ -228,12 +229,11 @@ public struct Resources: Equatable, Sendable {
     }
 
     /// Facts about the last minute of CPU, one line each, for xq status and explain. They say what was measured, not
-    /// what to do. The load average comes along as context: xq does not decide by it (docs/configuration.md)
+    /// what to do. The load average is left out, as on the machine line (docs/configuration.md)
     public var cpuNotes: [String] {
         var notes: [String] = []
         if cpuNearFull, let m = minute {
-            notes.append(String(format: "warning: CPU near full for the last minute: %.1f/%d cores in use on average (load average %.1f, "
-                                + "for context only: xq does not decide by it)", m.avg, cores, load1))
+            notes.append(String(format: "warning: CPU near full for the last minute: %.1f/%d cores in use on average", m.avg, cores))
         }
         if efficiencyFull, let m = minute, let e = efficiencyCores, let avg = m.efficiencyAvg {
             let others = max(0, m.avg - avg)
