@@ -188,9 +188,11 @@ public struct Snapshot: Sendable {
     /// xq may be running
     public var idle: Bool { state.jobs.isEmpty && foreign.isEmpty && !late.contains(.processes) }
 
-    /// The machine line: says so when the CPU sample gave no answer in time
+    /// The machine line: says so when the CPU sample gave no answer in time, or was skipped (fast)
     public var machineText: String {
-        (late.contains(.cpu) ? "CPU unknown (took too long), " : "") + resources.text
+        if late.contains(.cpu) { return resources.text(cpu: "CPU unknown (took too long)") }
+        if skipped.contains(.cpu) { return resources.text(cpu: "CPU not sampled (fast)") }
+        return resources.text
     }
 
     /// Set while the process table is unknown: what runs outside xq, and so whether one more job fits, is not known
