@@ -197,6 +197,17 @@ enum QueueFixture {
         #expect(r.out.contains("\nWaiting: 1\n  #3 Widgets (Widgets)  waiting "))
         #expect(r.out.contains("      why: waiting for an agent to admit it (xq admit 3, or the MCP tool admit)"))
         #expect(r.out.contains("Recent:\n  #1 Sketchbook (Sketchbook)  succeeded  "))
+
+        // --short: one line per item and no command; into a pipe nothing is cut
+        let short = try await cli.run(["status", "--short", "--fast"])
+        #expect(short.status == 0, "\(short.err)")
+        let lines = short.out.split(separator: "\n").map(String.init)
+        #expect(lines.count == 3 && lines[0].hasPrefix("Machine: ") && !lines[0].contains("load"))
+        #expect(lines[1].hasPrefix("#2  running  ") && lines[1].hasSuffix("  MyApp"))
+        #expect(lines[2].hasPrefix("#3  waiting  ") && lines[2].hasSuffix("  Widgets  waits for an admit"))
+        #expect(!short.out.contains("sleep 30") && !short.out.contains("Recent:"))
+        let both = try await cli.run(["status", "--short", "--json"])
+        #expect(both.status == 64 && both.out.isEmpty && both.err.contains("--short and --json do not go together"))
     }
 
     @Test func history() async throws {

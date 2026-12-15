@@ -22,6 +22,15 @@ func jsonText(_ value: some Encodable) -> String {
     do { return try StatusReport.text(value) } catch { fail("cannot write the JSON: \(error)") }
 }
 
+/// The width of the terminal stdout goes to, or nil when it goes to a pipe or a file. COLUMNS when the terminal does
+/// not say, then 80
+func terminalWidth() -> Int? {
+    guard isatty(STDOUT_FILENO) == 1 else { return nil }
+    var size = winsize()
+    if ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0, size.ws_col > 0 { return Int(size.ws_col) }
+    return ProcessInfo.processInfo.environment["COLUMNS"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil } ?? 80
+}
+
 func fail(_ s: String, code: Int32 = 2) -> Never {
     Log.cli.error("\(s, privacy: .public) (exit \(code, privacy: .public))")
     FileHandle.standardError.write(Data(("[xq] " + s + "\n").utf8))

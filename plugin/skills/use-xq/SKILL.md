@@ -27,7 +27,8 @@ In short:
 - When you read `status`, count pieces of work, not numbers. A simulator loan and the job that uses it are one
   (`uses loan #<number>` on the job, `used by #<number>` on the simulator), and `Waiting` counts the jobs plus the
   waits to borrow a simulator. Read fields from the structured content of `status` (or `xq status --json` in a
-  script), not from its text: the JSON's field names are stable, the wording of the text is not.
+  script), not from its text: the JSON's field names are stable, the wording of the text is not. For a quick look,
+  `status` with `short: true` (`xq status --short`) gives one line per job, wait and loan, without the commands.
 - Change only your own jobs and waits. `admit`, `hold`, `release`, `front` and `cancel` act on everyone's queue: use
   them on others only when the person you work for asks. `policy_use`, `config_use` and `sim_limit` (the most
   simulators booted at once) change settings for everyone: only when asked, or for `sim_limit` when the Mac is

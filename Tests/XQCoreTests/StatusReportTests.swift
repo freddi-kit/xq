@@ -74,8 +74,8 @@ import Testing
         let snap = await busy(Self.now)
         let json = StatusReport.object(StatusReport(snap, history: 5, now: Self.now))
         #expect(Set(json.keys) == ["schema", "version", "taken", "policy", "config", "slots", "slotText", "room", "policyAnswer",
-                                   "machine", "counts", "running", "waiting", "simulatorWaits", "outside", "simulators", "recent",
-                                   "late"])
+                                   "machine", "counts", "running", "waiting", "simulatorWaits", "loans", "outside", "simulators",
+                                   "recent", "late"])
         #expect(json["late"] as? [String] == [], "everything answered: empty, and simulatorsAsOf left out")
         #expect(json["schema"] as? Int == 1 && json["taken"] as? String == "2027-01-15T08:00:00Z")
         let machine = try #require(json["machine"] as? [String: Any])
