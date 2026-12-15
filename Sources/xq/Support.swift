@@ -106,6 +106,18 @@ final class Runner: @unchecked Sendable {
 /// Run a command until it exits (swift-subprocess; xq's own stdin/stdout/stderr are handed over as they are).
 /// Returns the exit code, or 128 + signal.
 func spawn(_ argv: [String], env: [String: String], nice: Int32, runner: Runner, started: ((Int32) -> Void)? = nil) async -> Int32 {
+    await spawnEnded(argv, env: env, nice: nice, runner: runner, started: started).status
+}
+
+/// How a command ended: its exit code (128 + signal when a signal killed it), and that signal
+struct Ended {
+    var status: Int32
+    var signal: Int32?
+}
+
+/// spawn, telling also the signal the command was killed by
+func spawnEnded(_ argv: [String], env: [String: String], nice: Int32, runner: Runner,
+                started: ((Int32) -> Void)? = nil) async -> Ended {
     let exe: Executable = nice > 0 ? .path("/usr/bin/nice") : .path("/usr/bin/env")
     let args = nice > 0 ? ["-n", "\(nice)"] + argv : argv
     defer { runner.childPid = nil }
@@ -118,12 +130,12 @@ func spawn(_ argv: [String], env: [String: String], nice: Int32, runner: Runner,
             started?(pid)
         }
         switch r.terminationStatus {
-        case .exited(let code): return code
-        case .signaled(let sig): return 128 + sig
+        case .exited(let code): return Ended(status: code)
+        case .signaled(let sig): return Ended(status: 128 + sig, signal: sig)
         }
     } catch {
         Log.queue.error("cannot run \(argv.first ?? "", privacy: .public): \(String(describing: error), privacy: .public)")
         say("cannot run the command: \(error)")
-        return 127
+        return Ended(status: 127)
     }
 }

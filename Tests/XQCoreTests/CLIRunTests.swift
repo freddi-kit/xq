@@ -38,6 +38,24 @@ import Testing
         #expect(cli.state().history.count == 4)
     }
 
+    /// A command ended by a signal is stopped, not failed; xq run still exits with 128 + N
+    @Test func aSignalStopsTheJob() async throws {
+        let cli = try CLI()
+        defer { cli.remove() }
+        let term = try await cli.run(["run", "-l", "MyApp tests", "--no-auto-sim", "--", "/bin/sh", "-c", "kill -TERM $$"])
+        #expect(term.status == 143)
+        #expect(term.err.contains("#1 MyApp tests: done, stopped (SIGTERM)"), "\(term.err)")
+        // A script whose command was stopped exits with 128 + N itself
+        let script = try await cli.run(["run", "-l", "MyApp uitest", "--no-auto-sim", "--", "/bin/sh", "-c", "exit 130"])
+        #expect(script.status == 130 && script.err.contains("#2 MyApp uitest: done, stopped (SIGINT)"))
+        let crash = try await cli.run(["run", "-l", "MyApp crash", "--no-auto-sim", "--", "/bin/sh", "-c", "kill -SEGV $$"])
+        #expect(crash.status == 139 && crash.err.contains("#3 MyApp crash: done, failed (SIGSEGV)"))
+        let history = cli.state().history
+        #expect(history.map(\.signal) == [SIGTERM, nil, SIGSEGV] && history.map(\.status) == [143, 130, 139])
+        let text = try await cli.run(["history"])
+        #expect(text.out.contains("stopped (SIGTERM)") && text.out.contains("stopped (SIGINT)") && text.out.contains("failed (SIGSEGV)"))
+    }
+
     @Test func labelsComeFromTheCommand() async throws {
         let cli = try CLI()
         defer { cli.remove() }

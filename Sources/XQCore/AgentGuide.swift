@@ -79,6 +79,12 @@ public enum AgentGuide {
         simulator)` is everything that waits: the jobs in queue order, then the waits to borrow a simulator \
         (`simulatorWaits` in the JSON), each with why it waits.
 
+        A finished job's result is `succeeded`, `failed (65)` (its exit code), or `stopped (SIGTERM)` when a signal \
+        from outside ended it: Ctrl-C, `xq cancel`, or a script of yours that stopped a command that hung. A stopped \
+        job is not a failed one; read its own output to see how far it got. A crash stays a failure: \
+        `failed (SIGSEGV)`. In JSON, `exitStatus` keeps the number (143), `signal` names the signal (`TERM`) and \
+        `stopped` is true.
+
         To read status in a script, use `xq status --json` (the status tool returns the same object as structured \
         content): its field names are stable, and `schema` says which shape it is. Do not cut fields out of the text, \
         whose wording may change.

@@ -180,7 +180,7 @@ public enum Control {
             return "#\(id) is the loan of the simulator \(l.name) to \(l.label), not a job (return it with xq sim give \(id) or sim_give)"
         }
         if let d = s.history.last(where: { $0.id == id }) {
-            return "#\(id) \(d.label) has already ended: \(Format.status(d.status)) (see xq history)"
+            return "#\(id) \(d.label) has already ended: \(Format.status(d)) (see xq history)"
         }
         return "#\(id) is not in the queue (see xq status)"
     }

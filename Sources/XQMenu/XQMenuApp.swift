@@ -719,15 +719,19 @@ struct MenuContent: View {
                 SectionTitle("Recent", count: nil, tint: .secondary)
                 ForEach(recent, id: \.id) { d in
                     let ok = d.status == 0
+                    // Cancelled, or stopped by a signal from outside (stopped (SIGTERM)): neither a success nor a failure
+                    let icon = ok ? "checkmark.circle.fill" : d.status == nil ? "minus.circle.fill"
+                        : d.stopped ? "stop.circle.fill" : "xmark.circle.fill"
                     HStack(spacing: 6) {
-                        Image(systemName: ok ? "checkmark.circle.fill" : d.status == nil ? "minus.circle.fill" : "xmark.circle.fill")
-                            .foregroundStyle(ok ? Tint.ok : d.status == nil ? Color.secondary : Tint.bad)
+                        Image(systemName: icon)
+                            .foregroundStyle(ok ? Tint.ok : d.failed ? Tint.bad : Color.secondary)
                         Text("#\(d.id)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Text(d.label).font(.callout).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 6)
-                        Text(ok ? (d.started.map { Format.duration(Int(d.ended.timeIntervalSince($0))) } ?? "") : Format.status(d.status))
+                        Text(ok ? (d.started.map { Format.duration(Int(d.ended.timeIntervalSince($0))) } ?? "") : Format.status(d))
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(ok ? Color.secondary : Tint.bad)
+                            .fixedSize()
+                            .foregroundStyle(d.failed ? Tint.bad : Color.secondary)
                     }
                 }
             }
