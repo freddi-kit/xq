@@ -323,15 +323,15 @@ public enum Scheduler {
     }
 
     /// Finished: remove the job and its leases, and record it in history
-    public static func finish(_ id: Int, status: Int32?, in s: inout State, now: Date = Date()) {
+    public static func finish(_ id: Int, status: Int32?, signal: Int32? = nil, in s: inout State, now: Date = Date()) {
         guard let j = s.jobs.first(where: { $0.id == id }) else { return }
-        s.record(j, status: status, at: now)
+        s.record(j, status: status, signal: signal, at: now)
         s.jobs.removeAll { $0.id == id }
         let returned = s.leases.filter { $0.jobId == id }
         s.leases.removeAll { $0.jobId == id }
         let what = "#\(j.id) \(j.label) (\(j.project))"
         if let started = j.started {
-            let result = Format.status(status), took = Format.duration(Int(now.timeIntervalSince(started)))
+            let result = Format.status(status, signal: signal), took = Format.duration(Int(now.timeIntervalSince(started)))
             Log.queue.notice("finished \(what, privacy: .public): \(result, privacy: .public) after \(took, privacy: .public)")
         } else {
             let waited = Format.duration(Int(now.timeIntervalSince(j.created)))

@@ -44,6 +44,13 @@ See [Configuration](configuration.md#where-things-live).
 Signals (`Ctrl-C`, `SIGTERM`, `SIGHUP`) sent to `xq run` are forwarded to the command and all its descendants. A job
 that is still waiting is withdrawn instead.
 
+A job that a signal ended is shown as `stopped (SIGTERM)` rather than `failed (143)`, in `xq run`'s last line,
+`xq status`, `xq history`, the menu (grey, with a stop icon) and the MCP answers, and is not counted as a failure.
+xq knows the signal when it killed the command itself; when the command is a shell or a script, its exit status
+128 + N is read as signal N for `HUP`, `INT`, `QUIT`, `KILL` and `TERM`, the signals sent to stop a program. A crash
+is still a failure: `failed (SIGSEGV)` when the command itself crashed (also `ILL`, `TRAP`, `ABRT`, `EMT`, `FPE`, `BUS`
+and `SYS`), and `failed (139)` when a script reports a crash under it. `xq run` still exits with 128 + N.
+
 An `xq run` inside a job's command runs right away and says `inside #1 outer, running without waiting`. xq knows it
 is inside from `XQ_JOB_ID`, or, when a script cleared the environment (for example with `env -i`), from the job's
 `xq run` being above it. It first notes each simulator it uses (from `--sim` or `-destination`): one the job
@@ -543,9 +550,11 @@ has it: `label`, `since`, `until`, `id` for an `xq sim take` or `sim_take`, `job
 `agent`, and `usedBy`, the jobs that use the loan), `usedOutsideXq` (`{pid, name}`) and `waiting` (the simulator
 waits in its line, shaped as above).
 
-**A finished job**: `id`, `label`, `project`, `result` (`succeeded`, `failed (65)`, `cancelled`, `xq run died`,
-`ran out of time`), `exitStatus` (`null` when cancelled), `started`, `ended`, `seconds`, `xcode`, `avgCores`,
-`peakGB`, and `policy` (the policy that let it in).
+**A finished job**: `id`, `label`, `project`, `result` (`succeeded`, `failed (65)`, `stopped (SIGTERM)`,
+`failed (SIGSEGV)`, `cancelled`, `xq run died`, `ran out of time`), `exitStatus` (`null` when cancelled; 128 + N when
+signal N ended it), `signal` (only when a signal ended it: its name without `SIG`, such as `TERM`), `stopped` (only
+when a signal sent to stop it ended it: `true`; such a job is not a failure), `started`, `ended`, `seconds`, `xcode`,
+`avgCores`, `peakGB`, and `policy` (the policy that let it in).
 
 `xq history --json` (MCP `history`) is `{schema, version, jobs}`, the finished jobs oldest first. `xq sim list
 --json` (MCP `sim_list`) is `{schema, version, simulators, maxBooted, booted, late, simulatorsAsOf}`: every

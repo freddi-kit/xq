@@ -508,10 +508,15 @@ public struct StatusReport: Codable, Equatable, Sendable {
         public var id: Int
         public var label: String
         public var project: String
-        /// "succeeded", "failed (65)", "cancelled", "xq run died", "ran out of time"
+        /// "succeeded", "failed (65)", "stopped (SIGTERM)", "failed (SIGSEGV)", "cancelled", "xq run died", "ran out of time"
         public var result: String
-        /// The exit status (null when it was cancelled)
+        /// The exit status (null when it was cancelled; 128 + N when it ended by signal N)
         @ExplicitNull public var exitStatus: Int?
+        /// The signal it ended by, without "SIG" ("TERM"): reported for its command, or read from a shell's exit status
+        /// 128 + N for HUP, INT, QUIT, KILL and TERM. Left out when it did not end by a signal
+        public var signal: String?
+        /// Ended by a signal sent to stop it (result "stopped (SIGTERM)"): not counted as a failure
+        public var stopped: Bool?
         public var started: Date?
         public var ended: Date
         public var seconds: Int?
@@ -525,8 +530,10 @@ public struct StatusReport: Codable, Equatable, Sendable {
             id = d.id
             label = d.label
             project = d.project
-            result = Format.status(d.status)
+            result = Format.status(d)
             exitStatus = d.status.map(Int.init)
+            signal = d.status == nil ? nil : Signals.ended(status: d.status, signal: d.signal).flatMap(Signals.name)
+            if d.stopped { stopped = true }
             started = d.started
             ended = d.ended
             seconds = d.started.map { Int(d.ended.timeIntervalSince($0)) }

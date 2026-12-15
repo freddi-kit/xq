@@ -401,15 +401,22 @@ public enum Format {
     /// The status recorded for a take that ran out of time
     public static let timeRanOut: Int32 = -2
 
-    public static func status(_ code: Int32?) -> String {
+    /// "succeeded", "failed (65)", "stopped (SIGTERM)", "failed (SIGSEGV)", "cancelled", "xq run died", "ran out of time".
+    /// signal is the one reported for the command, if it was ended by one; an exit status 128 + N from a shell is read as
+    /// a stop by signal N when N is one of Signals.stops
+    public static func status(_ code: Int32?, signal: Int32? = nil) -> String {
         guard let c = code else { return "cancelled" }
         switch c {
         case 0: return "succeeded"
         case -1: return "xq run died"
         case timeRanOut: return "ran out of time"
-        default: return "failed (\(c))"
+        default:
+            guard let sig = Signals.ended(status: c, signal: signal), let name = Signals.name(sig) else { return "failed (\(c))" }
+            return Signals.isStop(sig) ? "stopped (SIG\(name))" : "failed (SIG\(name))"
         }
     }
+
+    public static func status(_ d: Done) -> String { status(d.status, signal: d.signal) }
 
     /// Seconds until the menu bar app shuts sim down as unused (Scheduler.idleSims), nil if it is not counting down
     static func idleLeft(_ sim: Sim, in snap: Snapshot) -> Int? {
@@ -547,7 +554,7 @@ public enum Format {
             out.append("Recent:")
             for d in recent {
                 let took = d.started.map { duration(Int(d.ended.timeIntervalSince($0))) } ?? "-"
-                out.append("  #\(d.id) \(d.label) (\(d.project))  \(status(d.status))  \(took)")
+                out.append("  #\(d.id) \(d.label) (\(d.project))  \(status(d))  \(took)")
             }
         }
         return out.joined(separator: "\n")
@@ -560,7 +567,7 @@ public enum Format {
         let took = d.started.map { duration(Int(d.ended.timeIntervalSince($0))) } ?? "-"
         let used = d.avgCores.map { c in String(format: "  avg %.1f cores, peak %.1f GB", c, d.peakGB ?? 0) } ?? ""
         let policy = d.policy.map { "  policy \($0)" } ?? ""
-        return "#\(d.id)  \(f.string(from: d.ended))  \(status(d.status))  \(took)  \(d.label) (\(d.project))"
+        return "#\(d.id)  \(f.string(from: d.ended))  \(status(d))  \(took)  \(d.label) (\(d.project))"
             + (d.xcode.map { "  \($0)" } ?? "") + used + policy
     }
 }

@@ -285,15 +285,16 @@ struct RunCommand: AsyncParsableCommand {
         }
         let started = Date()
         let meter = meterUsage(id: id, label: lab, udids: udids, runner: runner, config: config, jobId: jobId)
-        let status = await spawn(argv, env: childEnv, nice: noNice ? 0 : config.nice, runner: runner) { pid in
+        let ended = await spawnEnded(argv, env: childEnv, nice: noNice ? 0 : config.nice, runner: runner) { pid in
             update { s in
                 if let i = s.jobs.firstIndex(where: { $0.id == id }) { s.jobs[i].childPid = pid }
             }
         }
         meter.cancel()
-        update { Scheduler.finish(id, status: status, in: &$0) }
-        say("#\(id) \(lab): done, \(Format.status(status))  \(Format.duration(Int(Date().timeIntervalSince(started))))")
-        throw ExitCode(status)
+        update { Scheduler.finish(id, status: ended.status, signal: ended.signal, in: &$0) }
+        let result = Format.status(ended.status, signal: ended.signal)
+        say("#\(id) \(lab): done, \(result)  \(Format.duration(Int(Date().timeIntervalSince(started))))")
+        throw ExitCode(ended.status)
     }
 
     /// Every 5 s, measure the CPU and memory used by the command and the simulators it borrowed (for the next

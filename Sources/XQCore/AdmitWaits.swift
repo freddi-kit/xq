@@ -467,7 +467,7 @@ public enum AdmitWaits {
         var changes: [Change] = []
         for d in cursor.ended(in: st) where d.started != nil {
             let took = d.started.map { " after " + Format.duration(Int(d.ended.timeIntervalSince($0))) } ?? ""
-            changes.append(Change(kind: "ended", id: d.id, text: "#\(d.id) \(d.label) (\(d.project)) ended: \(Format.status(d.status))\(took)"))
+            changes.append(Change(kind: "ended", id: d.id, text: "#\(d.id) \(d.label) (\(d.project)) ended: \(Format.status(d))\(took)"))
         }
         for (udid, _) in cursor.returns(in: st) {
             let sim = p.sims.first { $0.udid == udid }
@@ -531,7 +531,7 @@ public enum AdmitWaits {
             }
             if let d = st.history.last(where: { $0.id == id }) {
                 if d.started != nil { continue }  // it ended before the cursor's last finished job: told then
-                out.append(Change(kind: "left", id: id, text: "#\(id) \(d.label) left the queue: \(Format.status(d.status))"))
+                out.append(Change(kind: "left", id: id, text: "#\(id) \(d.label) left the queue: \(Format.status(d))"))
                 continue
             }
             out.append(Change(kind: "left", id: id, text: "#\(id) left the queue"))
@@ -668,7 +668,7 @@ public enum AdmitWaits {
             var changes: [Change] = []
             for d in cursor.ended(in: st) where d.started != nil {
                 let took = d.started.map { " after " + Format.duration(Int(d.ended.timeIntervalSince($0))) } ?? ""
-                changes.append(Change(kind: "ended", id: d.id, text: "#\(d.id) \(d.label) (\(d.project)) ended: \(Format.status(d.status))\(took)"))
+                changes.append(Change(kind: "ended", id: d.id, text: "#\(d.id) \(d.label) (\(d.project)) ended: \(Format.status(d))\(took)"))
             }
             for (udid, _) in cursor.returns(in: st) {
                 changes.append(Change(kind: "returned", id: nil, text: "simulator \(udid.prefix(8)) was given back"))

@@ -341,6 +341,9 @@ public struct Done: Codable, Equatable, Sendable {
     public var project: String
     /// Exit code (128 + signal if killed by a signal). nil means it was cancelled before starting
     public var status: Int32?
+    /// The signal its command was killed by, when it was (status is then 128 + signal). nil in history written before xq
+    /// recorded it: Format.status then reads a shell's 128 + N as a stop by signal N (Signals.ended)
+    public var signal: Int32? = nil
     public var started: Date?
     public var ended: Date
     /// The Xcode used (e.g. Xcode 27.0)
@@ -350,6 +353,11 @@ public struct Done: Codable, Equatable, Sendable {
     public var peakGB: Double?
     /// The policy that admitted the job
     public var policy: String? = nil
+
+    /// Ended by a signal sent to stop it (stopped (SIGTERM)): not a success, and not a failure either
+    public var stopped: Bool { Signals.ended(status: status, signal: signal).map(Signals.isStop) ?? false }
+    /// Ran and did not succeed, and was not stopped from outside: failed, crashed, xq run died, ran out of time
+    public var failed: Bool { status.map { $0 != 0 } == true && !stopped }
 }
 
 /// Shared state (state.json)
@@ -415,10 +423,10 @@ public struct State: Codable, Equatable, Sendable {
         history = try c.decodeIfPresent([Done].self, forKey: .history) ?? []
     }
 
-    public mutating func record(_ job: Job, status: Int32?, at now: Date = Date()) {
+    public mutating func record(_ job: Job, status: Int32?, signal: Int32? = nil, at now: Date = Date()) {
         let u = job.usage.flatMap { $0.samples >= 2 ? $0 : nil }   // runs under 10 seconds are not used for estimates
-        history.append(Done(id: job.id, label: job.label, project: job.project, status: status, started: job.started, ended: now,
-                            xcode: job.xcode?.short, avgCores: u?.avgCores, peakGB: u?.peakGB, policy: job.policy))
+        history.append(Done(id: job.id, label: job.label, project: job.project, status: status, signal: signal, started: job.started,
+                            ended: now, xcode: job.xcode?.short, avgCores: u?.avgCores, peakGB: u?.peakGB, policy: job.policy))
         if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
     }
 }

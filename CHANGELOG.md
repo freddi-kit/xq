@@ -5,6 +5,16 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A job ended by a signal is shown as stopped, not failed.** A job whose command was stopped from outside (a
+  script's `kill` after the tests passed but `xcodebuild` did not exit, `Ctrl-C`, `xq cancel`) showed as
+  `failed (143)`. Now `xq run`, `xq status`, `xq history`, the menu, the MCP answers and the changes that
+  `wait_for_admit` and `xq wait --admit` tell say `stopped (SIGTERM)`, and the menu shows it in grey with a stop icon
+  instead of a red cross. xq records the signal when it killed the command; a shell's exit status 128 + N is read as
+  signal N for `HUP`, `INT`, `QUIT`, `KILL` and `TERM` (older history too). A crash is still a failure:
+  `failed (SIGSEGV)`. The JSON of a finished job keeps `exitStatus` (143) and adds `signal` (`TERM`) and
+  `stopped` (`true`). `xq run` still exits with 128 + N.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed
