@@ -62,6 +62,13 @@ public enum Destinations {
                 // otherwise a device or a Mac
                 continue
             }
+            if platform.isEmpty {
+                // xcodebuild takes name= without platform= too. The name may also be a device or a Mac: then borrow none
+                if let name = f["name"], let s = named(name, os: f["os"], platform: "", in: sims), !found.sims.contains(s) {
+                    found.sims.append(s)
+                }
+                continue
+            }
             guard simulator else { continue }
             guard let name = f["name"], !name.isEmpty else {
                 found.unsure = found.unsure ?? "-destination \(spec) names no simulator (give name= or id=)"

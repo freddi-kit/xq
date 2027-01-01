@@ -242,7 +242,8 @@ either. A missing, unreadable or old file is the same as no samples, and deletin
 - **Which simulators a job uses.** `xq run --sim` names them (repeat it for more). Without `--sim`, `xq run` reads
   xcodebuild's `-destination` (`xcrun` or `env` may come before `xcodebuild`; `-destination=<spec>` works too):
   - `id=<UDID>` borrows that simulator, and `name=` the simulator of that name and platform, with the OS that `OS=`
-    gives, or the newest. Each `-destination` borrows one. xq says
+    gives, or the newest. Without `platform=`, a name that no simulator has is taken as a device or a Mac. Each
+    `-destination` borrows one. xq says
     `#12 MyApp UI tests: borrows iPhone 17e from -destination (--no-auto-sim borrows none)`;
   - generic destinations (`generic/platform=iOS Simulator`), macOS and devices borrow nothing, and so does an
     `xcodebuild` without `-destination` that runs no tests. Nothing is said;
