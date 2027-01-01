@@ -26,6 +26,16 @@ struct DestinationsTests {
         #expect(two.sims.map(\.udid) == ["AAAA-1", "BBBB-1"] && two.unsure == nil)
     }
 
+    /// xcodebuild also takes name= without platform=
+    @Test func byNameWithoutPlatform() {
+        #expect(find("xcodebuild", "-destination", "name=iPhone 17e", "test").sims.map(\.udid) == ["AAAA-2"])
+        #expect(find("xcodebuild", "-destination", "name=iPhone 17e,OS=26.4", "test").sims.map(\.udid) == ["AAAA-1"])
+        // The name of a device or of a Mac is no simulator
+        #expect(find("xcodebuild", "-destination", "name=My iPhone", "test") == .init())
+        // With another platform the name is not a simulator's, even when one is called the same
+        #expect(find("xcodebuild", "-destination", "platform=iOS,name=iPhone 17e", "test") == .init())
+    }
+
     @Test func needsNone() {
         #expect(find("xcodebuild", "-scheme", "MyApp", "build") == .init())
         #expect(find("xcodebuild", "-destination", "generic/platform=iOS Simulator", "build") == .init())

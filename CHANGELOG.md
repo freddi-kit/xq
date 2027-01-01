@@ -5,6 +5,11 @@ All notable changes to this project are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **`-destination "name=iPhone 17e"`, without `platform=`, borrows that simulator.** `xcodebuild` accepts it, but xq
+  took it as a device: it borrowed nothing and said nothing, so two jobs could use the same simulator at once. A name
+  that no simulator of this Mac has still borrows nothing.
+
 ## [0.8.1] - 2026-12-13
 
 ### Fixed
